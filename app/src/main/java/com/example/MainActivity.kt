@@ -1,13 +1,16 @@
 package com.example
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.wifi.WifiInfo
@@ -16,50 +19,108 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.Bundle
-import android.os.Vibrator
-import android.os.VibratorManager
-import android.os.VibrationEffect
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
-import androidx.compose.foundation.*
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.reflect.Method
+import kotlin.coroutines.resume
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,12 +132,72 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// Precompiled Regex constants (avoids compiling 5 Regex objects on every parseSSID call)
+private val CUSTOM_HEX_REGEX = Regex("^[0-9a-fA-F]{4,32}$")
+private val FH_REGEX_6 = Regex("_?fh_([0-9a-fA-F]{6})$", RegexOption.IGNORE_CASE)
+private val WLAN_REGEX = Regex("wlan_?([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
+private val DELIMITER_HEX_REGEX = Regex("[_-]([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$")
+private val PURE_HEX_SUFFIX_REGEX = Regex("([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$")
+
+private const val WIFI_SCAN_WAIT_TIMEOUT_MS = 2500L
+
+// Cached reflection lookup for WifiNetworkSuggestion.Builder.setIsInitialAutoconnectEnabled
+private val setInitialAutoconnectMethod: Method? by lazy {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        try {
+            WifiNetworkSuggestion.Builder::class.java.getMethod(
+                "setIsInitialAutoconnectEnabled",
+                Boolean::class.javaPrimitiveType ?: Boolean::class.java
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    } else {
+        null
+    }
+}
+
+// Tracks active NetworkCallback so it can be unregistered and unbound without leaking.
+private object WifiConnectionManager {
+    private var activeCallback: ConnectivityManager.NetworkCallback? = null
+    private var activeConnectivityManager: ConnectivityManager? = null
+
+    fun register(cm: ConnectivityManager, request: NetworkRequest, callback: ConnectivityManager.NetworkCallback, timeoutMs: Int) {
+        release()
+        activeConnectivityManager = cm
+        activeCallback = callback
+        cm.requestNetwork(request, callback, timeoutMs)
+    }
+
+    fun unbindProcess() {
+        try {
+            activeConnectivityManager?.bindProcessToNetwork(null)
+        } catch (_: Exception) {}
+    }
+
+    fun release() {
+        val cm = activeConnectivityManager
+        val cb = activeCallback
+        activeCallback = null
+        activeConnectivityManager = null
+        if (cm != null) {
+            try {
+                cm.bindProcessToNetwork(null)
+            } catch (_: Exception) {}
+            if (cb != null) {
+                try {
+                    cm.unregisterNetworkCallback(cb)
+                } catch (_: Exception) {}
+            }
+        }
+    }
+}
+
 // Fixed cohesive theme color palette with enhanced contrast, sharp typography, and crisp borders
 val DarkSlateBg = Color(0xFF0F121C)
 val DarkCardSurface = Color(0xFF1C2230)
 val DarkInputBg = Color(0xFF141924)
 val SoftIndigoAccent = Color(0xFF818CF8)
-val SoftIndigoDark = Color(0xFF6366F1)
 val MutedTextGray = Color(0xFFA0AEC0)
 val LightTextWhite = Color(0xFFFFFFFF)
 
@@ -107,7 +228,24 @@ val LightColorScheme = lightColorScheme(
     onSurfaceVariant = Color(0xFF475569)
 )
 
+private val RequiredWifiPermissions: Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.CHANGE_WIFI_STATE,
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        )
+    } else {
+        arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.CHANGE_WIFI_STATE
+        )
+    }
+
 // Data Models
+@Immutable
 data class SSIDParseResult(
     val isValid: Boolean,
     val hexPart: String = "",
@@ -116,12 +254,23 @@ data class SSIDParseResult(
     val suggestedPassword: String = ""
 )
 
+@Immutable
 data class DiscoveredWifi(
     val ssid: String,
     val signalStrength: Int,
     val isSecure: Boolean = true,
     val isConnected: Boolean = false
 )
+
+@Immutable
+data class DiscoveredWifiEntry(
+    val wifi: DiscoveredWifi,
+    val parseResult: SSIDParseResult
+)
+
+private fun HapticFeedback.performLightClick() {
+    performHapticFeedback(HapticFeedbackType.TextHandleMove)
+}
 
 // Helper: Check WiFi Permissions
 fun hasWifiPermissions(context: Context): Boolean {
@@ -141,7 +290,7 @@ fun isLocationServicesEnabled(context: Context): Boolean {
     val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return false
     return try {
         locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
-        locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
     } catch (_: Exception) {
         false
     }
@@ -157,7 +306,8 @@ fun hasConnectPermissions(context: Context): Boolean {
 // Helper: Get Connected WiFi SSID
 @Suppress("DEPRECATION")
 fun getConnectedWifiSsid(context: Context): String? {
-    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
+    val appContext = context.applicationContext
+    val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
     if (!wifiManager.isWifiEnabled) return null
 
     val wifiInfo = try { wifiManager.connectionInfo } catch (_: Exception) { null }
@@ -171,7 +321,7 @@ fun getConnectedWifiSsid(context: Context): String? {
     }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val connectivityManager = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val network = connectivityManager?.activeNetwork
         val capabilities = connectivityManager?.getNetworkCapabilities(network)
         if (capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
@@ -185,10 +335,70 @@ fun getConnectedWifiSsid(context: Context): String? {
     return null
 }
 
-// Helper: WiFi Scanner
+// Helper: Wait briefly for async Wi-Fi scan completion, falling back to cached results when throttled.
+@Suppress("DEPRECATION")
+suspend fun scanRealWifiNetworksAsync(context: Context): List<DiscoveredWifi> = withContext(Dispatchers.IO) {
+    val appContext = context.applicationContext
+    val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        ?: return@withContext emptyList()
+
+    if (!wifiManager.isWifiEnabled) {
+        try { wifiManager.isWifiEnabled = true } catch (_: Exception) {}
+    }
+
+    val scanStarted = try {
+        wifiManager.startScan()
+    } catch (_: Exception) {
+        false
+    }
+
+    if (scanStarted) {
+        withTimeoutOrNull(WIFI_SCAN_WAIT_TIMEOUT_MS) {
+            suspendCancellableCoroutine { cont ->
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        if (intent?.action == WifiManager.SCAN_RESULTS_AVAILABLE_ACTION) {
+                            try {
+                                appContext.unregisterReceiver(this)
+                            } catch (_: Exception) {}
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                }
+                val registered = try {
+                    ContextCompat.registerReceiver(
+                        appContext,
+                        receiver,
+                        IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),
+                        ContextCompat.RECEIVER_EXPORTED
+                    )
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+
+                if (!registered) {
+                    if (cont.isActive) cont.resume(Unit)
+                    return@suspendCancellableCoroutine
+                }
+
+                cont.invokeOnCancellation {
+                    try {
+                        appContext.unregisterReceiver(receiver)
+                    } catch (_: Exception) {}
+                }
+            }
+        }
+    }
+
+    collectWifiScanResults(appContext, wifiManager)
+}
+
+// Helper: WiFi Scanner (reads current cached results)
 @Suppress("DEPRECATION")
 fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
-    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    val appContext = context.applicationContext
+    val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         ?: return emptyList()
 
     if (!wifiManager.isWifiEnabled) {
@@ -196,17 +406,21 @@ fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
     }
 
     try { wifiManager.startScan() } catch (_: Exception) {}
+    return collectWifiScanResults(appContext, wifiManager)
+}
 
+@Suppress("DEPRECATION")
+private fun collectWifiScanResults(appContext: Context, wifiManager: WifiManager): List<DiscoveredWifi> {
     val scanResults = try {
         wifiManager.scanResults
     } catch (_: Exception) {
         emptyList()
     }
 
-    val list = mutableListOf<DiscoveredWifi>()
-    val seenSsids = mutableSetOf<String>()
+    val list = ArrayList<DiscoveredWifi>((scanResults?.size ?: 0) + 1)
+    val seenSsids = HashSet<String>((scanResults?.size ?: 0) + 1)
 
-    val connectedSsid = getConnectedWifiSsid(context)
+    val connectedSsid = getConnectedWifiSsid(appContext)
     if (!connectedSsid.isNullOrBlank()) {
         list.add(DiscoveredWifi(ssid = connectedSsid, signalStrength = 4, isConnected = true))
         seenSsids.add(connectedSsid)
@@ -214,8 +428,7 @@ fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
 
     scanResults?.forEach { scan ->
         val ssid = scan.SSID?.replace("\"", "")?.trim() ?: ""
-        if (ssid.isNotEmpty() && ssid != "<unknown ssid>" && !seenSsids.contains(ssid)) {
-            seenSsids.add(ssid)
+        if (ssid.isNotEmpty() && ssid != "<unknown ssid>" && seenSsids.add(ssid)) {
             val signalLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 wifiManager.calculateSignalLevel(scan.level)
             } else {
@@ -241,7 +454,7 @@ fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
     return list
 }
 
-// Hex complement logic
+// Hex complement logic (zero boxed Char list allocation)
 fun convertCharComplement(
     char: Char,
     hexMap: Map<Char, Char>,
@@ -261,19 +474,38 @@ fun applyHexComplement(
     hexMap: Map<Char, Char>,
     forceLowercase: Boolean
 ): String {
-    return text.map { convertCharComplement(it, hexMap, forceLowercase) }.joinToString("")
+    if (text.isEmpty()) return ""
+    return buildString(text.length) {
+        for (i in text.indices) {
+            append(convertCharComplement(text[i], hexMap, forceLowercase))
+        }
+    }
 }
 
-// Sanitize raw SSID using active stripping rules (#, _5g, etc.)
+// Sanitize raw SSID using active stripping rules without intermediate list allocations
 fun sanitizeSSID(
     rawSsid: String,
     strippingRules: List<StrippingRuleItem>
 ): String {
     var result = rawSsid
-    strippingRules.filter { it.isEnabled && it.pattern.isNotEmpty() }.forEach { rule ->
-        result = result.replace(rule.pattern, "", ignoreCase = true)
+    for (rule in strippingRules) {
+        if (rule.isEnabled && rule.pattern.isNotEmpty()) {
+            result = result.replace(rule.pattern, "", ignoreCase = true)
+        }
     }
     return result
+}
+
+// Prepare active, length-sorted prefix pairs once when preferences change.
+fun prepareActivePrefixes(prefixPairs: List<PrefixPairItem>): List<PrefixPairItem> {
+    val active = ArrayList<PrefixPairItem>(prefixPairs.size)
+    for (pair in prefixPairs) {
+        if (pair.isEnabled && pair.inputPrefix.isNotBlank()) {
+            active.add(pair)
+        }
+    }
+    active.sortByDescending { it.inputPrefix.length }
+    return active
 }
 
 // SSID Parsing
@@ -282,10 +514,11 @@ fun parseSSID(
     prefixPairs: List<PrefixPairItem>,
     hexMap: Map<Char, Char>,
     forceLowercase: Boolean,
-    strippingRules: List<StrippingRuleItem>
+    strippingRules: List<StrippingRuleItem>,
+    preSortedActivePairs: Boolean = false
 ): SSIDParseResult {
     val cleanSsid = sanitizeSSID(ssid, strippingRules)
-    if (cleanSsid.trim().isBlank()) {
+    if (cleanSsid.isBlank()) {
         return SSIDParseResult(
             isValid = false,
             badgeText = "✕ Unsupported format",
@@ -293,8 +526,7 @@ fun parseSSID(
         )
     }
 
-    val activePairs = prefixPairs.filter { it.isEnabled && it.inputPrefix.isNotBlank() }
-        .sortedByDescending { it.inputPrefix.length }
+    val activePairs = if (preSortedActivePairs) prefixPairs else prepareActivePrefixes(prefixPairs)
 
     var matchedPair: PrefixPairItem? = null
     var matchedIndex = -1
@@ -313,17 +545,18 @@ fun parseSSID(
         val outPrefix = matchedPair.outputPrefix
         val after = cleanSsid.substring(matchedIndex + inPrefix.length).trim()
         val cleanAfter = after.removePrefix("_").removePrefix("-")
-        val customHexRegex = Regex("^([0-9a-fA-F]{4,32})$", RegexOption.IGNORE_CASE)
-        val customMatch = customHexRegex.find(cleanAfter)
-        if (customMatch != null) {
-            val hexPart = customMatch.groupValues[1]
-            val complement = applyHexComplement(hexPart, hexMap, forceLowercase)
+        if (CUSTOM_HEX_REGEX.matches(cleanAfter)) {
+            val complement = applyHexComplement(cleanAfter, hexMap, forceLowercase)
             val formattedOutPrefix = if (forceLowercase) outPrefix.lowercase() else outPrefix
             val finalPassword = formattedOutPrefix + complement
-            val label = if (formattedOutPrefix.isNotEmpty()) "✓ Swapped ($inPrefix → $formattedOutPrefix)" else "✓ Decoded ($inPrefix)"
+            val label = if (formattedOutPrefix.isNotEmpty()) {
+                "✓ Swapped ($inPrefix → $formattedOutPrefix)"
+            } else {
+                "✓ Decoded ($inPrefix)"
+            }
             return SSIDParseResult(
                 isValid = true,
-                hexPart = hexPart,
+                hexPart = cleanAfter,
                 badgeText = label,
                 isError = false,
                 suggestedPassword = finalPassword
@@ -331,15 +564,10 @@ fun parseSSID(
         }
     }
 
-    val fhRegex6 = Regex(".*_?fh_([0-9a-fA-F]{6})$", RegexOption.IGNORE_CASE)
-    val wlanRegex = Regex(".*wlan_?([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
-    val delimiterHex = Regex(".*[_-]([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
-    val pureHexSuffix = Regex(".*([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
-
-    val match = fhRegex6.find(cleanSsid)
-        ?: wlanRegex.find(cleanSsid)
-        ?: delimiterHex.find(cleanSsid)
-        ?: pureHexSuffix.find(cleanSsid)
+    val match = FH_REGEX_6.find(cleanSsid)
+        ?: WLAN_REGEX.find(cleanSsid)
+        ?: DELIMITER_HEX_REGEX.find(cleanSsid)
+        ?: PURE_HEX_SUFFIX_REGEX.find(cleanSsid)
 
     if (match != null) {
         val hexPart = match.groupValues[1]
@@ -369,21 +597,20 @@ fun launchWifiPanel(context: Context) {
             }
             context.startActivity(intent)
         } catch (_: Exception) {
-            try {
-                val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-                context.startActivity(intent)
-            } catch (_: Exception) {}
+            openWifiSettings(context)
         }
     } else {
-        try {
-            val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            context.startActivity(intent)
-        } catch (_: Exception) {}
+        openWifiSettings(context)
     }
+}
+
+private fun openWifiSettings(context: Context) {
+    try {
+        val intent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {}
 }
 
 // Fallback Wi-Fi Suggestion for Android 10+
@@ -401,10 +628,11 @@ fun tryWifiNetworkSuggestionFallback(
                     .setSsid(ssid)
                     .setIsAppInteractionRequired(false)
 
-                try {
-                    val method = suggestionBuilder.javaClass.getMethod("setIsInitialAutoconnectEnabled", Boolean::class.javaPrimitiveType ?: Boolean::class.java)
-                    method.invoke(suggestionBuilder, true)
-                } catch (_: Throwable) {}
+                setInitialAutoconnectMethod?.let { method ->
+                    try {
+                        method.invoke(suggestionBuilder, true)
+                    } catch (_: Throwable) {}
+                }
 
                 if (password.isNotBlank()) {
                     try {
@@ -420,7 +648,7 @@ fun tryWifiNetworkSuggestionFallback(
                 } else {
                     onStatusUpdate("Wi-Fi panel opened. Password copied!")
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 onStatusUpdate("Wi-Fi panel opened. Password copied!")
             }
         } else {
@@ -452,13 +680,11 @@ fun removeWifiNetworkSuggestion(
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         try {
             val suggestions = mutableListOf<WifiNetworkSuggestion>()
-            
-            // Plain SSID suggestion
+
             try {
                 suggestions.add(WifiNetworkSuggestion.Builder().setSsid(ssid).build())
             } catch (_: Exception) {}
 
-            // WPA2 passphrase suggestion if password is available
             if (!password.isNullOrBlank()) {
                 try {
                     suggestions.add(
@@ -481,18 +707,10 @@ fun removeWifiNetworkSuggestion(
                 } else {
                     "Status code $status. Opening Wi-Fi settings..."
                 }
-                
+
                 Toast.makeText(context, detailMsg, Toast.LENGTH_LONG).show()
                 onStatusUpdate(detailMsg)
-
-                try {
-                    val settingsIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(settingsIntent)
-                } catch (e: Exception) {
-                    onStatusUpdate("Could not open Wi-Fi settings: ${e.localizedMessage}")
-                }
+                openWifiSettings(context)
             }
         } catch (e: Exception) {
             val msg = "Failed to remove suggestion: ${e.localizedMessage}"
@@ -504,7 +722,7 @@ fun removeWifiNetworkSuggestion(
         try {
             @Suppress("DEPRECATION")
             val configured = wifiManager.configuredNetworks
-            val match = configured?.firstOrNull { it.SSID == "\"" + ssid + "\"" || it.SSID == ssid }
+            val match = configured?.firstOrNull { it.SSID == "\"$ssid\"" || it.SSID == ssid }
             if (match != null) {
                 @Suppress("DEPRECATION")
                 val success = wifiManager.removeNetwork(match.networkId)
@@ -517,12 +735,7 @@ fun removeWifiNetworkSuggestion(
                 val msg = "Network '$ssid' not found in legacy list. Opening Wi-Fi Settings..."
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 onStatusUpdate(msg)
-                try {
-                    val settingsIntent = Intent(Settings.ACTION_WIFI_SETTINGS).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(settingsIntent)
-                } catch (_: Exception) {}
+                openWifiSettings(context)
             }
         } catch (e: Exception) {
             val msg = "Failed to remove network: ${e.localizedMessage}"
@@ -564,7 +777,7 @@ fun connectToWifiNetwork(
         return
     }
 
-    // 3. Verify Location Services (GPS)
+    // 3. Verify Location Services (GPS) — open only Location Settings (no competing Wi-Fi panel launch)
     if (!isLocationServicesEnabled(context)) {
         Toast.makeText(
             context,
@@ -578,22 +791,20 @@ fun connectToWifiNetwork(
             context.startActivity(intent)
         } catch (_: Exception) {}
         onStatusUpdate("Location Services (GPS) off. Password copied!")
-        launchWifiPanel(context)
         return
     }
 
     onStatusUpdate("Connecting to $ssid...")
 
-    val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    val connectivityManager = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        // Modern Android Connection Logic (Android 10+ / API 29+)
         // 1) Register WifiNetworkSuggestion with auto-connect enabled
         tryWifiNetworkSuggestionFallback(context, ssid, password) { status ->
             onStatusUpdate(status)
         }
 
-        // 2) Request connection via Specifier
+        // 2) Request connection via Specifier with proper callback lifecycle management
         if (connectivityManager != null) {
             try {
                 val specifierBuilder = WifiNetworkSpecifier.Builder()
@@ -614,7 +825,7 @@ fun connectToWifiNetwork(
                     .build()
 
                 val callback = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: android.net.Network) {
+                    override fun onAvailable(network: Network) {
                         try {
                             connectivityManager.bindProcessToNetwork(network)
                         } catch (_: Exception) {}
@@ -622,16 +833,18 @@ fun connectToWifiNetwork(
                     }
 
                     override fun onUnavailable() {
+                        WifiConnectionManager.unbindProcess()
                         onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
                     }
 
-                    override fun onLost(network: android.net.Network) {
+                    override fun onLost(network: Network) {
+                        WifiConnectionManager.unbindProcess()
                         onStatusUpdate("Disconnected from $ssid")
                     }
                 }
 
-                connectivityManager.requestNetwork(request, callback, 15000)
-            } catch (e: Exception) {
+                WifiConnectionManager.register(connectivityManager, request, callback, 15000)
+            } catch (_: Exception) {
                 onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
             }
         }
@@ -671,7 +884,7 @@ fun connectToWifiNetwork(
                     onStatusUpdate("Opening Wi-Fi Settings... Password copied!")
                     launchWifiPanel(context)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 onStatusUpdate("Opening Wi-Fi Settings...")
                 launchWifiPanel(context)
             }
@@ -679,26 +892,6 @@ fun connectToWifiNetwork(
             launchWifiPanel(context)
         }
     }
-}
-
-fun triggerVibration(context: Context) {
-    try {
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vibratorManager?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-        vibrator?.let {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                it.vibrate(VibrationEffect.createOneShot(80, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                it.vibrate(80)
-            }
-        }
-    } catch (_: Exception) {}
 }
 
 fun copyToClipboard(context: Context, text: String, onCopied: () -> Unit) {
@@ -714,18 +907,45 @@ fun copyToClipboard(context: Context, text: String, onCopied: () -> Unit) {
 @Composable
 fun Xei5hApp() {
     val context = LocalContext.current
-    var isDarkTheme by remember { mutableStateOf(true) }
+    val haptic = LocalHapticFeedback.current
+    val coroutineScope = rememberCoroutineScope()
 
-    var isForceLowercaseEnabled by remember { mutableStateOf(AppPreferencesRepository.isForceLowercaseEnabled(context)) }
-    var hexPairsList by remember { mutableStateOf(AppPreferencesRepository.getHexPairsList(context)) }
-    var prefixesList by remember { mutableStateOf(AppPreferencesRepository.getPrefixes(context)) }
-    var strippingRulesList by remember { mutableStateOf(AppPreferencesRepository.getStrippingRules(context)) }
+    var isDarkTheme by rememberSaveable { mutableStateOf(true) }
+    var selectedNavTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Convert, 1 = Settings
+
+    // Hoisted ConvertScreen state so switching tabs does not lose scanned networks or typed input
+    var selectedMode by rememberSaveable { mutableIntStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex
+    var ssidInput by rememberSaveable { mutableStateOf("Connected_Network") }
+    var manualHexInput by rememberSaveable { mutableStateOf("") }
+    var discoveredList by remember { mutableStateOf<List<DiscoveredWifi>>(emptyList()) }
+    var wifiStatusText by remember { mutableStateOf<String?>(null) }
+
+    // Start with fast in-memory defaults, then load persisted values on Dispatchers.IO
+    var isForceLowercaseEnabled by remember { mutableStateOf(true) }
+    var hexPairsList by remember { mutableStateOf(AppPreferencesRepository.getDefaultHexPairsList()) }
+    var prefixesList by remember { mutableStateOf(AppPreferencesRepository.getDefaultPrefixPairs()) }
+    var strippingRulesList by remember { mutableStateOf(AppPreferencesRepository.getDefaultStrippingRules()) }
+
+    LaunchedEffect(Unit) {
+        val snapshot = AppPreferencesRepository.loadAll(context)
+        isForceLowercaseEnabled = snapshot.forceLowercaseEnabled
+        hexPairsList = snapshot.hexPairs
+        prefixesList = snapshot.prefixes
+        strippingRulesList = snapshot.strippingRules
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            WifiConnectionManager.release()
+        }
+    }
 
     val activeHexMap = remember(hexPairsList) {
         AppPreferencesRepository.getHexMapFromPairs(hexPairsList)
     }
-
-    var selectedNavTab by remember { mutableStateOf(0) } // 0 = Convert, 1 = Settings
+    val activeSortedPrefixes = remember(prefixesList) {
+        prepareActivePrefixes(prefixesList)
+    }
 
     MaterialTheme(
         colorScheme = if (isDarkTheme) DarkColorScheme else LightColorScheme
@@ -738,7 +958,7 @@ fun Xei5hApp() {
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = {
                         isDarkTheme = !isDarkTheme
-                        triggerVibration(context)
+                        haptic.performLightClick()
                     }
                 )
             },
@@ -747,7 +967,7 @@ fun Xei5hApp() {
                     selectedTab = selectedNavTab,
                     onTabSelected = {
                         selectedNavTab = it
-                        triggerVibration(context)
+                        haptic.performLightClick()
                     },
                     isDarkTheme = isDarkTheme
                 )
@@ -768,33 +988,51 @@ fun Xei5hApp() {
                 ) { tab ->
                     if (tab == 0) {
                         ConvertScreen(
+                            selectedMode = selectedMode,
+                            onSelectMode = { selectedMode = it },
+                            ssidInput = ssidInput,
+                            onSsidInputChange = { ssidInput = it },
+                            manualHexInput = manualHexInput,
+                            onManualHexInputChange = { manualHexInput = it },
+                            discoveredList = discoveredList,
+                            onDiscoveredListChange = { discoveredList = it },
+                            wifiStatusText = wifiStatusText,
+                            onWifiStatusTextChange = { wifiStatusText = it },
                             isForceLowercaseEnabled = isForceLowercaseEnabled,
                             hexMap = activeHexMap,
-                            prefixesList = prefixesList,
+                            activeSortedPrefixes = activeSortedPrefixes,
                             strippingRulesList = strippingRulesList,
                             isDarkTheme = isDarkTheme
                         )
                     } else {
                         SettingsScreen(
                             isForceLowercaseEnabled = isForceLowercaseEnabled,
-                            onToggleForceLowercase = {
-                                isForceLowercaseEnabled = it
-                                AppPreferencesRepository.saveForceLowercaseEnabled(context, it)
+                            onToggleForceLowercase = { enabled ->
+                                isForceLowercaseEnabled = enabled
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    AppPreferencesRepository.saveForceLowercaseEnabled(context, enabled)
+                                }
                             },
                             hexPairsList = hexPairsList,
-                            onUpdateHexPairs = {
-                                hexPairsList = it
-                                AppPreferencesRepository.saveHexPairsList(context, it)
+                            onUpdateHexPairs = { list ->
+                                hexPairsList = list
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    AppPreferencesRepository.saveHexPairsList(context, list)
+                                }
                             },
                             prefixesList = prefixesList,
-                            onUpdatePrefixes = {
-                                prefixesList = it
-                                AppPreferencesRepository.savePrefixes(context, it)
+                            onUpdatePrefixes = { list ->
+                                prefixesList = list
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    AppPreferencesRepository.savePrefixes(context, list)
+                                }
                             },
                             strippingRulesList = strippingRulesList,
-                            onUpdateStrippingRules = {
-                                strippingRulesList = it
-                                AppPreferencesRepository.saveStrippingRules(context, it)
+                            onUpdateStrippingRules = { list ->
+                                strippingRulesList = list
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    AppPreferencesRepository.saveStrippingRules(context, list)
+                                }
                             },
                             isDarkTheme = isDarkTheme
                         )
@@ -840,7 +1078,7 @@ fun TopAppBarXei5h(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
-                .clickable { onToggleTheme() },
+                .clickable(onClick = onToggleTheme),
             shape = CircleShape,
             color = if (isDarkTheme) Color(0xFF222838) else Color(0xFFE2E8F0),
             border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
@@ -850,12 +1088,12 @@ fun TopAppBarXei5h(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+                    painter = painterResource(if (isDarkTheme) R.drawable.ic_dark_mode else R.drawable.ic_light_mode),
                     contentDescription = "Toggle Theme",
                     tint = if (isDarkTheme) SoftIndigoAccent else Color(0xFFD97706),
                     modifier = Modifier
                         .size(22.dp)
-                        .rotate(rotation)
+                        .graphicsLayer { rotationZ = rotation }
                 )
             }
         }
@@ -895,7 +1133,7 @@ fun BottomNavBarXei5h(
                     .padding(horizontal = 28.dp, vertical = 8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.SwapHoriz,
+                    painter = painterResource(R.drawable.ic_swap_horiz),
                     contentDescription = "Convert",
                     tint = if (selectedTab == 0) activeColor else inactiveColor,
                     modifier = Modifier.size(24.dp)
@@ -920,7 +1158,7 @@ fun BottomNavBarXei5h(
                     .padding(horizontal = 28.dp, vertical = 8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Default.Tune,
+                    painter = painterResource(R.drawable.ic_tune),
                     contentDescription = "Settings",
                     tint = if (selectedTab == 1) activeColor else inactiveColor,
                     modifier = Modifier.size(24.dp)
@@ -942,51 +1180,49 @@ fun BottomNavBarXei5h(
 // CONVERT SCREEN
 @Composable
 fun ConvertScreen(
+    selectedMode: Int,
+    onSelectMode: (Int) -> Unit,
+    ssidInput: String,
+    onSsidInputChange: (String) -> Unit,
+    manualHexInput: String,
+    onManualHexInputChange: (String) -> Unit,
+    discoveredList: List<DiscoveredWifi>,
+    onDiscoveredListChange: (List<DiscoveredWifi>) -> Unit,
+    wifiStatusText: String?,
+    onWifiStatusTextChange: (String?) -> Unit,
     isForceLowercaseEnabled: Boolean,
     hexMap: Map<Char, Char>,
-    prefixesList: List<PrefixPairItem>,
+    activeSortedPrefixes: List<PrefixPairItem>,
     strippingRulesList: List<StrippingRuleItem>,
     isDarkTheme: Boolean
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val keyboardController = LocalSoftwareKeyboardController.current
-
-    var selectedMode by remember { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex
-    var ssidInput by remember { mutableStateOf("Connected_Network") }
-    var manualHexInput by remember { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
-    var wifiStatusText by remember { mutableStateOf<String?>(null) }
+    var isScanning by remember { mutableStateOf(false) }
 
-    var permissionsGranted by remember { mutableStateOf(hasWifiPermissions(context)) }
-    val discoveredList = remember { mutableStateListOf<DiscoveredWifi>() }
-
-    val requiredPermissions = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.CHANGE_WIFI_STATE,
-                Manifest.permission.NEARBY_WIFI_DEVICES
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION,
-                Manifest.permission.CHANGE_WIFI_STATE
-            )
+    val startWifiScan: () -> Unit = {
+        if (!isScanning) {
+            isScanning = true
+            coroutineScope.launch {
+                try {
+                    val real = scanRealWifiNetworksAsync(context)
+                    onDiscoveredListChange(real)
+                } finally {
+                    isScanning = false
+                }
+            }
         }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val granted = permissions.values.any { it } || hasWifiPermissions(context)
-        permissionsGranted = granted
-        if (granted) {
-            val realNetworks = scanRealWifiNetworks(context)
-            discoveredList.clear()
-            discoveredList.addAll(realNetworks)
+    ) {
+        if (hasWifiPermissions(context)) {
+            startWifiScan()
         }
     }
 
@@ -997,546 +1233,565 @@ fun ConvertScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+    // Memoize SSID parse result once per input/rules change (was called twice per frame)
+    val parseResult = remember(
+        ssidInput,
+        activeSortedPrefixes,
+        hexMap,
+        isForceLowercaseEnabled,
+        strippingRulesList
+    ) {
+        parseSSID(
+            ssid = ssidInput,
+            prefixPairs = activeSortedPrefixes,
+            hexMap = hexMap,
+            forceLowercase = isForceLowercaseEnabled,
+            strippingRules = strippingRulesList,
+            preSortedActivePairs = true
+        )
+    }
+
+    // Memoize parsed results for discovered networks so typing in ssidInput never re-parses the list
+    val discoveredEntries = remember(
+        discoveredList,
+        activeSortedPrefixes,
+        hexMap,
+        isForceLowercaseEnabled,
+        strippingRulesList
+    ) {
+        discoveredList.map { item ->
+            DiscoveredWifiEntry(
+                wifi = item,
+                parseResult = parseSSID(
+                    ssid = item.ssid,
+                    prefixPairs = activeSortedPrefixes,
+                    hexMap = hexMap,
+                    forceLowercase = isForceLowercaseEnabled,
+                    strippingRules = strippingRulesList,
+                    preSortedActivePairs = true
+                )
+            )
+        }
+    }
+
+    val computedHex = remember(manualHexInput, hexMap, isForceLowercaseEnabled) {
+        applyHexComplement(manualHexInput, hexMap, isForceLowercaseEnabled)
+    }
+
+    val cardColor = if (isDarkTheme) DarkCardSurface else Color.White
+    val borderColor = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1)
+    val sectionLabelColor = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val primaryTextColor = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Mode Selector (Auto SSID vs Manual Hex)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = if (isDarkTheme) Color(0xFF222736) else Color(0xFFE2E8F0),
-            border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-        ) {
-            Row(
+        item(key = "mode_selector") {
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(4.dp)
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(24.dp),
+                color = if (isDarkTheme) Color(0xFF222736) else Color(0xFFE2E8F0),
+                border = BorderStroke(1.dp, borderColor)
             ) {
-                // Auto SSID Tab
-                Box(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (selectedMode == 0) SoftIndigoAccent else Color.Transparent)
-                        .clickable {
-                            selectedMode = 0
-                            triggerVibration(context)
-                        },
-                    contentAlignment = Alignment.Center
+                        .fillMaxSize()
+                        .padding(4.dp)
                 ) {
-                    Text(
-                        text = "Auto SSID",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.2.sp,
-                            color = if (selectedMode == 0) Color.White else MutedTextGray
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selectedMode == 0) SoftIndigoAccent else Color.Transparent)
+                            .clickable {
+                                onSelectMode(0)
+                                haptic.performLightClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Auto SSID",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.2.sp,
+                                color = if (selectedMode == 0) Color.White else MutedTextGray
+                            )
                         )
-                    )
-                }
+                    }
 
-                // Manual Hex Tab
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (selectedMode == 1) SoftIndigoAccent else Color.Transparent)
-                        .clickable {
-                            selectedMode = 1
-                            triggerVibration(context)
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Manual Hex",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.2.sp,
-                            color = if (selectedMode == 1) Color.White else MutedTextGray
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(if (selectedMode == 1) SoftIndigoAccent else Color.Transparent)
+                            .clickable {
+                                onSelectMode(1)
+                                haptic.performLightClick()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Manual Hex",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.2.sp,
+                                color = if (selectedMode == 1) Color.White else MutedTextGray
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
+        if (selectedMode == 0) {
+            // ==========================================
+            // AUTO SSID MODE
+            // ==========================================
+            item(key = "ssid_input_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = BorderStroke(1.dp, borderColor)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Text(
+                            text = "NETWORK SSID",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                color = sectionLabelColor,
+                                letterSpacing = 1.3.sp
+                            )
+                        )
 
-        AnimatedContent(
-            targetState = selectedMode,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(180)) togetherWith fadeOut(animationSpec = tween(180))
-            },
-            label = "ModeTransition"
-        ) { mode ->
-            if (mode == 0) {
-                // ==========================================
-                // AUTO SSID MODE
-                // ==========================================
-                Column {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                        border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-                    ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // Flattened OutlinedTextField (removed redundant outer Box/border/background overdraw)
+                        OutlinedTextField(
+                            value = ssidInput,
+                            onValueChange = onSsidInputChange,
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_wifi),
+                                    contentDescription = null,
+                                    tint = SoftIndigoAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            },
+                            trailingIcon = if (ssidInput.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = { onSsidInputChange("") },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Clear",
+                                            tint = MutedTextGray
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = primaryTextColor
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
+                                unfocusedContainerColor = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
+                                focusedBorderColor = SoftIndigoAccent,
+                                unfocusedBorderColor = borderColor
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() })
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Surface(
+                            color = if (parseResult.isError) ErrorTagBg else SuccessTagBg,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
                             Text(
-                                text = "NETWORK SSID",
+                                text = parseResult.badgeText,
+                                color = if (parseResult.isError) ErrorTagText else SuccessTagText,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                                    letterSpacing = 0.4.sp
+                                ),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            item(key = "result_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = BorderStroke(1.dp, borderColor)
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        if (parseResult.isValid) {
+                            Text(
+                                text = "COMPUTED HEX COMPLEMENT",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = sectionLabelColor,
                                     letterSpacing = 1.3.sp
                                 )
                             )
-
-                            Spacer(modifier = Modifier.height(10.dp))
-
-                            // Input Box
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9))
-                                    .border(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1), RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.Wifi,
-                                        contentDescription = null,
-                                        tint = SoftIndigoAccent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    OutlinedTextField(
-                                        value = ssidInput,
-                                        onValueChange = { ssidInput = it },
-                                        modifier = Modifier.weight(1f),
-                                        singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                        ),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedBorderColor = Color.Transparent,
-                                            unfocusedBorderColor = Color.Transparent
-                                        ),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                        keyboardActions = KeyboardActions(onDone = { keyboardController?.hide() })
-                                    )
-                                    if (ssidInput.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = { ssidInput = "" },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Close,
-                                                contentDescription = "Clear",
-                                                tint = MutedTextGray
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            // Status Badge
-                            val parseResult = parseSSID(
-                                ssid = ssidInput,
-                                prefixPairs = prefixesList,
-                                hexMap = hexMap,
-                                forceLowercase = isForceLowercaseEnabled,
-                                strippingRules = strippingRulesList
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = parseResult.suggestedPassword,
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = SoftIndigoAccent,
+                                    letterSpacing = 1.8.sp
+                                )
                             )
-
-                            Surface(
-                                color = if (parseResult.isError) ErrorTagBg else SuccessTagBg,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(
-                                    text = parseResult.badgeText,
-                                    color = if (parseResult.isError) ErrorTagText else SuccessTagText,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 0.4.sp
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Guidance or Complement Output Card
-                    val parseResult = parseSSID(
-                        ssid = ssidInput,
-                        prefixPairs = prefixesList,
-                        hexMap = hexMap,
-                        forceLowercase = isForceLowercaseEnabled,
-                        strippingRules = strippingRulesList
-                    )
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                        border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            if (parseResult.isValid) {
-                                Text(
-                                    text = "COMPUTED HEX COMPLEMENT",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                                        letterSpacing = 1.3.sp
-                                    )
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    text = parseResult.suggestedPassword,
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = SoftIndigoAccent,
-                                        letterSpacing = 1.8.sp
-                                    )
-                                )
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Button(
-                                            onClick = {
-                                                copyToClipboard(context, parseResult.suggestedPassword) {
-                                                    toastMessage = "Password copied to clipboard"
-                                                    triggerVibration(context)
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = SoftIndigoAccent),
-                                            contentPadding = PaddingValues(vertical = 12.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.ContentCopy,
-                                                contentDescription = "Copy",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Copy", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold))
-                                        }
-
-                                        Button(
-                                            onClick = {
-                                                connectToWifiNetwork(
-                                                    context = context,
-                                                    ssid = ssidInput,
-                                                    password = parseResult.suggestedPassword,
-                                                    onRequestPermissions = {
-                                                        permissionLauncher.launch(requiredPermissions)
-                                                    }
-                                                ) { status ->
-                                                    wifiStatusText = status
-                                                }
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                                            contentPadding = PaddingValues(vertical = 12.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.NetworkCheck,
-                                                contentDescription = "Auto Connect",
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Connect", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold))
-                                        }
-                                    }
-
-                                    OutlinedButton(
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
                                         onClick = {
-                                            removeWifiNetworkSuggestion(
-                                                context = context,
-                                                ssid = ssidInput,
-                                                password = if (parseResult.isValid) parseResult.suggestedPassword else null
-                                            ) { status ->
-                                                wifiStatusText = status
+                                            copyToClipboard(context, parseResult.suggestedPassword) {
+                                                toastMessage = "Password copied to clipboard"
+                                                haptic.performLightClick()
                                             }
                                         },
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.weight(1f),
                                         shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.5.dp, Color(0xFFEF4444)),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = SoftIndigoAccent),
                                         contentPadding = PaddingValues(vertical = 12.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.WifiOff,
-                                            contentDescription = "Forget Network",
-                                            tint = Color(0xFFEF4444),
+                                            painter = painterResource(R.drawable.ic_content_copy),
+                                            contentDescription = "Copy",
                                             modifier = Modifier.size(18.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            "Forget Network",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFFEF4444)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Copy", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold))
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            connectToWifiNetwork(
+                                                context = context,
+                                                ssid = ssidInput,
+                                                password = parseResult.suggestedPassword,
+                                                onRequestPermissions = {
+                                                    permissionLauncher.launch(RequiredWifiPermissions)
+                                                },
+                                                onStatusUpdate = onWifiStatusTextChange
                                             )
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        contentPadding = PaddingValues(vertical = 12.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_network_check),
+                                            contentDescription = "Auto Connect",
+                                            modifier = Modifier.size(18.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Connect", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold))
                                     }
                                 }
 
-                                AnimatedVisibility(visible = wifiStatusText != null) {
-                                    Column {
-                                        Spacer(modifier = Modifier.height(12.dp))
-                                        Text(
-                                            text = wifiStatusText ?: "",
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = SoftIndigoAccent
-                                            )
+                                OutlinedButton(
+                                    onClick = {
+                                        removeWifiNetworkSuggestion(
+                                            context = context,
+                                            ssid = ssidInput,
+                                            password = parseResult.suggestedPassword,
+                                            onStatusUpdate = onWifiStatusTextChange
                                         )
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = "This SSID does not contain a recognized hex segment. Try enabling prefixes or entering a raw hex code manually.",
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                                        fontWeight = FontWeight.Medium,
-                                        lineHeight = 22.sp
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.5.dp, Color(0xFFEF4444)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
+                                    contentPadding = PaddingValues(vertical = 12.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_wifi_off),
+                                        contentDescription = "Forget Network",
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "Forget Network",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = Color(0xFFEF4444)
+                                        )
+                                    )
+                                }
                             }
+
+                            AnimatedVisibility(visible = wifiStatusText != null) {
+                                Column {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Text(
+                                        text = wifiStatusText ?: "",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = SoftIndigoAccent
+                                        )
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "This SSID does not contain a recognized hex segment. Try enabling prefixes or entering a raw hex code manually.",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = sectionLabelColor,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = 22.sp
+                                )
+                            )
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+            // Nearby Networks Header
+            item(key = "nearby_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Nearby Networks",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.2).sp,
+                            color = primaryTextColor
+                        )
+                    )
 
-                    // Nearby Networks Card
+                    Button(
+                        onClick = {
+                            if (hasWifiPermissions(context)) {
+                                haptic.performLightClick()
+                                startWifiScan()
+                            } else {
+                                permissionLauncher.launch(RequiredWifiPermissions)
+                            }
+                        },
+                        enabled = !isScanning,
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDarkTheme) Color(0xFF2A3042) else Color(0xFFE2E8F0)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = SoftIndigoAccent
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_compass_calibration),
+                                    contentDescription = null,
+                                    tint = SoftIndigoAccent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isScanning) "Scanning..." else "Scan",
+                                color = SoftIndigoAccent,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (discoveredEntries.isEmpty()) {
+                item(key = "nearby_empty") {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                        border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
+                        colors = CardDefaults.cardColors(containerColor = cardColor),
+                        border = BorderStroke(1.dp, borderColor)
                     ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Nearby Networks",
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = (-0.2).sp,
-                                        color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                    )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp, horizontal = 20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_wifi_off),
+                                contentDescription = null,
+                                tint = MutedTextGray,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Tap Scan to discover nearby Wi-Fi networks",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = sectionLabelColor,
+                                    fontWeight = FontWeight.Medium
                                 )
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = discoveredEntries,
+                    key = { "wifi_${it.wifi.ssid}" }
+                ) { entry ->
+                    val item = entry.wifi
+                    val res = entry.parseResult
 
-                                Button(
-                                    onClick = {
-                                        if (hasWifiPermissions(context)) {
-                                            val real = scanRealWifiNetworks(context)
-                                            discoveredList.clear()
-                                            discoveredList.addAll(real)
-                                            triggerVibration(context)
-                                        } else {
-                                            permissionLauncher.launch(requiredPermissions)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isDarkTheme) Color(0xFF2A3042) else Color(0xFFE2E8F0)
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.CompassCalibration,
-                                            contentDescription = null,
-                                            tint = SoftIndigoAccent,
-                                            modifier = Modifier.size(16.dp)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable {
+                                onSsidInputChange(item.ssid)
+                                if (res.isValid) {
+                                    copyToClipboard(context, res.suggestedPassword) {
+                                        toastMessage = "Copied complement for ${item.ssid}"
+                                        haptic.performLightClick()
+                                    }
+                                }
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
+                        border = BorderStroke(1.dp, borderColor)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_wifi),
+                                    contentDescription = null,
+                                    tint = if (item.isConnected) Color(0xFF10B981) else SoftIndigoAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = item.ssid,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = primaryTextColor
                                         )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                    )
+                                    if (res.isValid) {
                                         Text(
-                                            text = "Scan",
-                                            color = SoftIndigoAccent,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold)
+                                            text = "Hex Password: ${res.suggestedPassword}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                color = SoftIndigoAccent,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         )
                                     }
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            if (discoveredList.isEmpty()) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.WifiOff,
-                                        contentDescription = null,
-                                        tint = MutedTextGray,
-                                        modifier = Modifier.size(40.dp)
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Text(
-                                        text = "Tap Scan to discover nearby Wi-Fi networks",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    )
-                                }
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    discoveredList.forEach { item ->
-                                        val res = parseSSID(
-                                            ssid = item.ssid,
-                                            prefixPairs = prefixesList,
-                                            hexMap = hexMap,
-                                            forceLowercase = isForceLowercaseEnabled,
-                                            strippingRules = strippingRulesList
-                                        )
-
-                                        Surface(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .clickable {
-                                                    ssidInput = item.ssid
-                                                    if (res.isValid) {
-                                                        copyToClipboard(context, res.suggestedPassword) {
-                                                            toastMessage = "Copied complement for ${item.ssid}"
-                                                            triggerVibration(context)
-                                                        }
-                                                    }
+                            if (res.isValid) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            connectToWifiNetwork(
+                                                context = context,
+                                                ssid = item.ssid,
+                                                password = res.suggestedPassword,
+                                                onRequestPermissions = {
+                                                    permissionLauncher.launch(RequiredWifiPermissions)
                                                 },
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
-                                            border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(14.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    modifier = Modifier.weight(1f)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Wifi,
-                                                        contentDescription = null,
-                                                        tint = if (item.isConnected) Color(0xFF10B981) else SoftIndigoAccent,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(12.dp))
-                                                    Column {
-                                                        Text(
-                                                            text = item.ssid,
-                                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                                            )
-                                                        )
-                                                        if (res.isValid) {
-                                                            Text(
-                                                                text = "Hex Password: ${res.suggestedPassword}",
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontFamily = FontFamily.Monospace,
-                                                                    color = SoftIndigoAccent,
-                                                                    fontWeight = FontWeight.Bold
-                                                                )
-                                                            )
-                                                        }
-                                                    }
-                                                }
-
-                                                if (res.isValid) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        IconButton(
-                                                            onClick = {
-                                                                connectToWifiNetwork(
-                                                                    context = context,
-                                                                    ssid = item.ssid,
-                                                                    password = res.suggestedPassword,
-                                                                    onRequestPermissions = {
-                                                                        permissionLauncher.launch(requiredPermissions)
-                                                                    }
-                                                                ) { status ->
-                                                                    wifiStatusText = status
-                                                                }
-                                                            }
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.NetworkCheck,
-                                                                contentDescription = "Auto Connect",
-                                                                tint = Color(0xFF10B981)
-                                                            )
-                                                        }
-
-                                                        IconButton(
-                                                            onClick = {
-                                                                removeWifiNetworkSuggestion(
-                                                                    context = context,
-                                                                    ssid = item.ssid,
-                                                                    password = if (res.isValid) res.suggestedPassword else null
-                                                                ) { status ->
-                                                                    wifiStatusText = status
-                                                                }
-                                                            }
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.WifiOff,
-                                                                contentDescription = "Forget Network",
-                                                                tint = Color(0xFFEF4444)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                                onStatusUpdate = onWifiStatusTextChange
+                                            )
                                         }
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_network_check),
+                                            contentDescription = "Auto Connect",
+                                            tint = Color(0xFF10B981)
+                                        )
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            removeWifiNetworkSuggestion(
+                                                context = context,
+                                                ssid = item.ssid,
+                                                password = res.suggestedPassword,
+                                                onStatusUpdate = onWifiStatusTextChange
+                                            )
+                                        }
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(R.drawable.ic_wifi_off),
+                                            contentDescription = "Forget Network",
+                                            tint = Color(0xFFEF4444)
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                // ==========================================
-                // MANUAL HEX MODE
-                // ==========================================
+            }
+        } else {
+            // ==========================================
+            // MANUAL HEX MODE
+            // ==========================================
+            item(key = "manual_hex_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                    border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = BorderStroke(1.dp, borderColor)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text(
                             text = "RAW HEX CODE",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                                color = sectionLabelColor,
                                 letterSpacing = 1.3.sp
                             )
                         )
@@ -1545,7 +1800,7 @@ fun ConvertScreen(
 
                         OutlinedTextField(
                             value = manualHexInput,
-                            onValueChange = { manualHexInput = it },
+                            onValueChange = onManualHexInputChange,
                             placeholder = { Text("e.g., 67f0a2", color = MutedTextGray) },
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
@@ -1555,19 +1810,17 @@ fun ConvertScreen(
                             ),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = SoftIndigoAccent,
-                                unfocusedBorderColor = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1)
+                                unfocusedBorderColor = borderColor
                             )
                         )
 
                         Spacer(modifier = Modifier.height(20.dp))
 
-                        val computedHex = applyHexComplement(manualHexInput, hexMap, isForceLowercaseEnabled)
-
                         Text(
                             text = "COMPLEMENT OUTPUT",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                                color = sectionLabelColor,
                                 letterSpacing = 1.3.sp
                             )
                         )
@@ -1589,7 +1842,7 @@ fun ConvertScreen(
                                 if (computedHex.isNotBlank()) {
                                     copyToClipboard(context, computedHex) {
                                         toastMessage = "Copied to clipboard"
-                                        triggerVibration(context)
+                                        haptic.performLightClick()
                                     }
                                 }
                             },
@@ -1598,7 +1851,7 @@ fun ConvertScreen(
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                                painter = painterResource(R.drawable.ic_content_copy),
                                 contentDescription = "Copy",
                                 modifier = Modifier.size(18.dp)
                             )
@@ -1610,9 +1863,8 @@ fun ConvertScreen(
             }
         }
 
-        AnimatedVisibility(visible = toastMessage != null) {
-            Column {
-                Spacer(modifier = Modifier.height(16.dp))
+        item(key = "toast_banner") {
+            AnimatedVisibility(visible = toastMessage != null) {
                 Surface(
                     color = SoftIndigoAccent,
                     shape = RoundedCornerShape(20.dp)
@@ -1653,7 +1905,7 @@ fun SettingsScreen(
     onUpdateStrippingRules: (List<StrippingRuleItem>) -> Unit,
     isDarkTheme: Boolean
 ) {
-    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
 
     var editingHexPair by remember { mutableStateOf<HexPairItem?>(null) }
     var showAddHexPairDialog by remember { mutableStateOf(false) }
@@ -1664,81 +1916,87 @@ fun SettingsScreen(
     var editingStrippingRule by remember { mutableStateOf<StrippingRuleItem?>(null) }
     var showAddStrippingRuleDialog by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+    val cardColor = if (isDarkTheme) DarkCardSurface else Color.White
+    val borderColor = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1)
+    val dividerColor = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFE2E8F0)
+    val sectionLabelColor = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569)
+    val primaryTextColor = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // OUTPUT Section
-        Column {
-            Text(
-                text = "OUTPUT",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                    letterSpacing = 1.3.sp
-                ),
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+        item(key = "output_section") {
+            Column(modifier = Modifier.padding(bottom = 12.dp)) {
+                Text(
+                    text = "OUTPUT",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        color = sectionLabelColor,
+                        letterSpacing = 1.3.sp
+                    ),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = BorderStroke(1.dp, borderColor)
                 ) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.TextFields,
-                            contentDescription = null,
-                            tint = SoftIndigoAccent,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column {
-                            Text(
-                                text = "Force Lowercase",
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_text_fields),
+                                contentDescription = null,
+                                tint = SoftIndigoAccent,
+                                modifier = Modifier.size(24.dp)
                             )
-                            Text(
-                                text = "Convert all hex output to lowercase",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF64748B)
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column {
+                                Text(
+                                    text = "Force Lowercase",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = primaryTextColor
+                                    )
                                 )
-                            )
+                                Text(
+                                    text = "Convert all hex output to lowercase",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF64748B)
+                                    )
+                                )
+                            }
                         }
-                    }
 
-                    Switch(
-                        checked = isForceLowercaseEnabled,
-                        onCheckedChange = {
-                            onToggleForceLowercase(it)
-                            triggerVibration(context)
-                        },
-                        colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
-                    )
+                        Switch(
+                            checked = isForceLowercaseEnabled,
+                            onCheckedChange = {
+                                onToggleForceLowercase(it)
+                                haptic.performLightClick()
+                            },
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
+                        )
+                    }
                 }
             }
         }
 
-        // HEX COMPLEMENT MAP Section
-        Column {
+        // HEX COMPLEMENT MAP Header
+        item(key = "hex_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1748,7 +2006,7 @@ fun SettingsScreen(
                     text = "HEX COMPLEMENT MAP",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                        color = sectionLabelColor,
                         letterSpacing = 1.3.sp
                     )
                 )
@@ -1763,9 +2021,8 @@ fun SettingsScreen(
                     }
                     IconButton(
                         onClick = {
-                            val def = AppPreferencesRepository.getDefaultHexPairsList()
-                            onUpdateHexPairs(def)
-                            triggerVibration(context)
+                            onUpdateHexPairs(AppPreferencesRepository.getDefaultHexPairsList())
+                            haptic.performLightClick()
                         }
                     ) {
                         Icon(
@@ -1776,84 +2033,90 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
+        itemsIndexed(
+            items = hexPairsList,
+            key = { _, pair -> "hex_${pair.id}" }
+        ) { idx, pair ->
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(
+                    topStart = if (idx == 0) 20.dp else 0.dp,
+                    topEnd = if (idx == 0) 20.dp else 0.dp,
+                    bottomStart = if (idx == hexPairsList.lastIndex) 20.dp else 0.dp,
+                    bottomEnd = if (idx == hexPairsList.lastIndex) 20.dp else 0.dp
+                ),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
-                ) {
-                    hexPairsList.forEachIndexed { idx, pair ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${pair.keyChar}  ↔  ${pair.valChar}",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = SoftIndigoAccent
-                                )
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${pair.keyChar}  ↔  ${pair.valChar}",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = SoftIndigoAccent
+                            )
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = pair.isEnabled,
+                                onCheckedChange = { checked ->
+                                    val updated = hexPairsList.map {
+                                        if (it.id == pair.id) it.copy(isEnabled = checked) else it
+                                    }
+                                    onUpdateHexPairs(updated)
+                                    haptic.performLightClick()
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
                             )
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = pair.isEnabled,
-                                    onCheckedChange = { checked ->
-                                        val updated = hexPairsList.map {
-                                            if (it.id == pair.id) it.copy(isEnabled = checked) else it
-                                        }
-                                        onUpdateHexPairs(updated)
-                                        triggerVibration(context)
-                                    },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
+                            IconButton(onClick = { editingHexPair = pair }) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit",
+                                    tint = MutedTextGray,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
 
-                                IconButton(onClick = { editingHexPair = pair }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit",
-                                        tint = MutedTextGray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                            IconButton(
+                                onClick = {
+                                    onUpdateHexPairs(hexPairsList.filter { it.id != pair.id })
+                                    haptic.performLightClick()
                                 }
-
-                                IconButton(
-                                    onClick = {
-                                        val updated = hexPairsList.filter { it.id != pair.id }
-                                        onUpdateHexPairs(updated)
-                                        triggerVibration(context)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
-                                        tint = ErrorTagText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = ErrorTagText,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
-
-                        if (idx < hexPairsList.size - 1) {
-                            HorizontalDivider(color = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFE2E8F0))
-                        }
+                    }
+                    if (idx < hexPairsList.lastIndex) {
+                        HorizontalDivider(color = dividerColor)
                     }
                 }
             }
         }
 
-        // CHARACTER STRIPPING RULES Section
-        Column {
+        // CHARACTER STRIPPING RULES Header
+        item(key = "stripping_header") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1861,7 +2124,7 @@ fun SettingsScreen(
                     text = "CHARACTER STRIPPING RULES",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                        color = sectionLabelColor,
                         letterSpacing = 1.3.sp
                     )
                 )
@@ -1874,84 +2137,90 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
+        itemsIndexed(
+            items = strippingRulesList,
+            key = { _, rule -> "strip_${rule.id}" }
+        ) { idx, rule ->
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(
+                    topStart = if (idx == 0) 20.dp else 0.dp,
+                    topEnd = if (idx == 0) 20.dp else 0.dp,
+                    bottomStart = if (idx == strippingRulesList.lastIndex) 20.dp else 0.dp,
+                    bottomEnd = if (idx == strippingRulesList.lastIndex) 20.dp else 0.dp
+                ),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
-                ) {
-                    strippingRulesList.forEachIndexed { idx, rule ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = rule.pattern,
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                )
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = rule.pattern,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = primaryTextColor
+                            )
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = rule.isEnabled,
+                                onCheckedChange = { checked ->
+                                    val updated = strippingRulesList.map {
+                                        if (it.id == rule.id) it.copy(isEnabled = checked) else it
+                                    }
+                                    onUpdateStrippingRules(updated)
+                                    haptic.performLightClick()
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
                             )
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = rule.isEnabled,
-                                    onCheckedChange = { checked ->
-                                        val updated = strippingRulesList.map {
-                                            if (it.id == rule.id) it.copy(isEnabled = checked) else it
-                                        }
-                                        onUpdateStrippingRules(updated)
-                                        triggerVibration(context)
-                                    },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
+                            IconButton(onClick = { editingStrippingRule = rule }) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit",
+                                    tint = MutedTextGray,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
 
-                                IconButton(onClick = { editingStrippingRule = rule }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit",
-                                        tint = MutedTextGray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                            IconButton(
+                                onClick = {
+                                    onUpdateStrippingRules(strippingRulesList.filter { it.id != rule.id })
+                                    haptic.performLightClick()
                                 }
-
-                                IconButton(
-                                    onClick = {
-                                        val updated = strippingRulesList.filter { it.id != rule.id }
-                                        onUpdateStrippingRules(updated)
-                                        triggerVibration(context)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
-                                        tint = ErrorTagText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = ErrorTagText,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
-
-                        if (idx < strippingRulesList.size - 1) {
-                            HorizontalDivider(color = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFE2E8F0))
-                        }
+                    }
+                    if (idx < strippingRulesList.lastIndex) {
+                        HorizontalDivider(color = dividerColor)
                     }
                 }
             }
         }
 
-        // NETWORK PREFIXES Section
-        Column {
+        // NETWORK PREFIXES Header
+        item(key = "prefixes_header") {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1959,7 +2228,7 @@ fun SettingsScreen(
                     text = "NETWORK PREFIX PAIRS (SWAPPING)",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+                        color = sectionLabelColor,
                         letterSpacing = 1.3.sp
                     )
                 )
@@ -1974,9 +2243,8 @@ fun SettingsScreen(
                     }
                     IconButton(
                         onClick = {
-                            val def = AppPreferencesRepository.getDefaultPrefixPairs()
-                            onUpdatePrefixes(def)
-                            triggerVibration(context)
+                            onUpdatePrefixes(AppPreferencesRepository.getDefaultPrefixPairs())
+                            haptic.performLightClick()
                         }
                     ) {
                         Icon(
@@ -1987,142 +2255,148 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
+        itemsIndexed(
+            items = prefixesList,
+            key = { _, item -> "prefix_${item.id}" }
+        ) { idx, item ->
+            Surface(
+                color = cardColor,
+                shape = RoundedCornerShape(
+                    topStart = if (idx == 0) 20.dp else 0.dp,
+                    topEnd = if (idx == 0) 20.dp else 0.dp,
+                    bottomStart = if (idx == prefixesList.lastIndex) 20.dp else 0.dp,
+                    bottomEnd = if (idx == prefixesList.lastIndex) 20.dp else 0.dp
+                ),
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
-                ) {
-                    prefixesList.forEachIndexed { idx, item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "${item.inputPrefix}  →  ${if (item.outputPrefix.isNotBlank()) item.outputPrefix else "(none)"}",
-                                style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
-                                )
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${item.inputPrefix}  →  ${if (item.outputPrefix.isNotBlank()) item.outputPrefix else "(none)"}",
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = primaryTextColor
+                            )
+                        )
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = item.isEnabled,
+                                onCheckedChange = { checked ->
+                                    val updated = prefixesList.map {
+                                        if (it.id == item.id) it.copy(isEnabled = checked) else it
+                                    }
+                                    onUpdatePrefixes(updated)
+                                    haptic.performLightClick()
+                                },
+                                colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
                             )
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Switch(
-                                    checked = item.isEnabled,
-                                    onCheckedChange = { checked ->
-                                        val updated = prefixesList.map {
-                                            if (it.id == item.id) it.copy(isEnabled = checked) else it
-                                        }
-                                        onUpdatePrefixes(updated)
-                                        triggerVibration(context)
-                                    },
-                                    colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = SoftIndigoAccent)
+                            IconButton(onClick = { editingPrefix = item }) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Edit",
+                                    tint = MutedTextGray,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                            }
 
-                                IconButton(onClick = { editingPrefix = item }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit",
-                                        tint = MutedTextGray,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                            IconButton(
+                                onClick = {
+                                    onUpdatePrefixes(prefixesList.filter { it.id != item.id })
+                                    haptic.performLightClick()
                                 }
-
-                                IconButton(
-                                    onClick = {
-                                        val updated = prefixesList.filter { it.id != item.id }
-                                        onUpdatePrefixes(updated)
-                                        triggerVibration(context)
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
-                                        tint = ErrorTagText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = ErrorTagText,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
-
-                        if (idx < prefixesList.size - 1) {
-                            HorizontalDivider(color = if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFE2E8F0))
-                        }
+                    }
+                    if (idx < prefixesList.lastIndex) {
+                        HorizontalDivider(color = dividerColor)
                     }
                 }
             }
         }
 
         // ABOUT Section
-        Column {
-            Text(
-                text = "ABOUT",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                    letterSpacing = 1.3.sp
-                ),
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
+        item(key = "about_section") {
+            Column(modifier = Modifier.padding(top = 12.dp, bottom = 12.dp)) {
+                Text(
+                    text = "ABOUT",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        color = sectionLabelColor,
+                        letterSpacing = 1.3.sp
+                    ),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
 
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = if (isDarkTheme) DarkCardSurface else Color.White),
-                border = BorderStroke(1.dp, if (isDarkTheme) Color(0xFF3B4358) else Color(0xFFCBD5E1))
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardColor),
+                    border = BorderStroke(1.dp, borderColor)
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "xei5h",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = primaryTextColor
+                                )
+                            )
+                            Text(
+                                text = "Wi-Fi Hex Complement Utility",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF64748B)
+                                )
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
                         Text(
-                            text = "xei5h",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.ExtraBold,
-                                color = if (isDarkTheme) LightTextWhite else Color(0xFF0F172A)
+                            text = "Default map: 0 ↔ f  1 ↔ e  2 ↔ d  3 ↔ c  4 ↔ b  5 ↔ a  6 ↔ 9  7 ↔ 8",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = sectionLabelColor,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 18.sp
                             )
                         )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
                         Text(
-                            text = "Wi-Fi Hex Complement Utility",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF64748B)
+                            text = "Case is preserved unless force lowercase is enabled. All settings are stored locally on device.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = sectionLabelColor,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 18.sp
                             )
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Default map: 0 ↔ f  1 ↔ e  2 ↔ d  3 ↔ c  4 ↔ b  5 ↔ a  6 ↔ 9  7 ↔ 8",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 18.sp
-                        )
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
-                        text = "Case is preserved unless force lowercase is enabled. All settings are stored locally on device.",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = if (isDarkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 18.sp
-                        )
-                    )
                 }
             }
         }

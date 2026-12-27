@@ -2,19 +2,31 @@ package com.example
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -23,6 +35,7 @@ import java.util.UUID
 // 1. DATA MODELS
 // ==========================================
 
+@Immutable
 data class PrefixPairItem(
     val id: String = UUID.randomUUID().toString(),
     val inputPrefix: String,
@@ -32,17 +45,27 @@ data class PrefixPairItem(
 
 typealias PrefixItem = PrefixPairItem
 
+@Immutable
 data class StrippingRuleItem(
     val id: String = UUID.randomUUID().toString(),
     val pattern: String,
     val isEnabled: Boolean = true
 )
 
+@Immutable
 data class HexPairItem(
     val id: String = UUID.randomUUID().toString(),
     val keyChar: Char,
     val valChar: Char,
     val isEnabled: Boolean = true
+)
+
+@Immutable
+data class AppPreferencesSnapshot(
+    val forceLowercaseEnabled: Boolean = true,
+    val hexPairs: List<HexPairItem> = AppPreferencesRepository.getDefaultHexPairsList(),
+    val prefixes: List<PrefixPairItem> = AppPreferencesRepository.getDefaultPrefixPairs(),
+    val strippingRules: List<StrippingRuleItem> = AppPreferencesRepository.getDefaultStrippingRules()
 )
 
 // ==========================================
@@ -51,10 +74,47 @@ data class HexPairItem(
 
 object AppPreferencesRepository {
     private const val PREFS_NAME = "xei5h_prefs_v3"
+    private const val KEY_FORCE_LOWERCASE = "force_lowercase_enabled"
+    private const val KEY_HEX_PAIRS = "hex_pairs_json_v2"
+    private const val KEY_PREFIX_PAIRS = "prefix_pairs_json_v2"
+    private const val KEY_LEGACY_PREFIXES = "prefixes_json"
+    private const val KEY_STRIPPING_RULES = "stripping_rules_json"
+
+    @Volatile
+    private var cachedPrefs: SharedPreferences? = null
 
     private fun getPrefs(context: Context): SharedPreferences {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return cachedPrefs ?: synchronized(this) {
+            cachedPrefs ?: context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .also { cachedPrefs = it }
+        }
     }
+
+    private val defaultHexPairs: List<HexPairItem> = listOf(
+        HexPairItem(id = "def_hex_0", keyChar = '0', valChar = 'f', isEnabled = true),
+        HexPairItem(id = "def_hex_1", keyChar = '1', valChar = 'e', isEnabled = true),
+        HexPairItem(id = "def_hex_2", keyChar = '2', valChar = 'd', isEnabled = true),
+        HexPairItem(id = "def_hex_3", keyChar = '3', valChar = 'c', isEnabled = true),
+        HexPairItem(id = "def_hex_4", keyChar = '4', valChar = 'b', isEnabled = true),
+        HexPairItem(id = "def_hex_5", keyChar = '5', valChar = 'a', isEnabled = true),
+        HexPairItem(id = "def_hex_6", keyChar = '6', valChar = '9', isEnabled = true),
+        HexPairItem(id = "def_hex_7", keyChar = '7', valChar = '8', isEnabled = true)
+    )
+
+    private val defaultPrefixPairs: List<PrefixPairItem> = listOf(
+        PrefixPairItem(id = "def_prefix_0", inputPrefix = "fh_", outputPrefix = "wlan", isEnabled = true),
+        PrefixPairItem(id = "def_prefix_1", inputPrefix = "WLAN_", outputPrefix = "fh_", isEnabled = true),
+        PrefixPairItem(id = "def_prefix_2", inputPrefix = "wifi_", outputPrefix = "wlan_", isEnabled = true)
+    )
+
+    private val defaultStrippingRules: List<StrippingRuleItem> = listOf(
+        StrippingRuleItem(id = "def_strip_0", pattern = "#", isEnabled = true),
+        StrippingRuleItem(id = "def_strip_1", pattern = "_5g", isEnabled = true),
+        StrippingRuleItem(id = "def_strip_2", pattern = "5G", isEnabled = true),
+        StrippingRuleItem(id = "def_strip_3", pattern = "_2g", isEnabled = true),
+        StrippingRuleItem(id = "def_strip_4", pattern = "_EXT", isEnabled = true)
+    )
 
     // Default Hex Complement Map (0<->f | 1<->e | 2<->d | 3<->c | 4<->b | 5<->a | 6<->9 | 7<->8)
     fun getDefaultHexMap(): Map<Char, Char> {
@@ -66,56 +126,46 @@ object AppPreferencesRepository {
         )
     }
 
-    fun getDefaultHexPairsList(): List<HexPairItem> {
-        return listOf(
-            HexPairItem(keyChar = '0', valChar = 'f', isEnabled = true),
-            HexPairItem(keyChar = '1', valChar = 'e', isEnabled = true),
-            HexPairItem(keyChar = '2', valChar = 'd', isEnabled = true),
-            HexPairItem(keyChar = '3', valChar = 'c', isEnabled = true),
-            HexPairItem(keyChar = '4', valChar = 'b', isEnabled = true),
-            HexPairItem(keyChar = '5', valChar = 'a', isEnabled = true),
-            HexPairItem(keyChar = '6', valChar = '9', isEnabled = true),
-            HexPairItem(keyChar = '7', valChar = '8', isEnabled = true)
-        )
-    }
+    fun getDefaultHexPairsList(): List<HexPairItem> = defaultHexPairs
 
     // Default Network Prefix Pairs (fh_ ↔ wlan, WLAN_ ↔ fh_, wifi_ ↔ wlan_)
-    fun getDefaultPrefixPairs(): List<PrefixPairItem> {
-        return listOf(
-            PrefixPairItem(inputPrefix = "fh_", outputPrefix = "wlan", isEnabled = true),
-            PrefixPairItem(inputPrefix = "WLAN_", outputPrefix = "fh_", isEnabled = true),
-            PrefixPairItem(inputPrefix = "wifi_", outputPrefix = "wlan_", isEnabled = true)
-        )
-    }
+    fun getDefaultPrefixPairs(): List<PrefixPairItem> = defaultPrefixPairs
 
-    fun getDefaultPrefixes(): List<PrefixPairItem> = getDefaultPrefixPairs()
+    fun getDefaultPrefixes(): List<PrefixPairItem> = defaultPrefixPairs
 
     // Default Stripping Rules (#, _5g, etc.)
-    fun getDefaultStrippingRules(): List<StrippingRuleItem> {
-        return listOf(
-            StrippingRuleItem(pattern = "#", isEnabled = true),
-            StrippingRuleItem(pattern = "_5g", isEnabled = true),
-            StrippingRuleItem(pattern = "5G", isEnabled = true),
-            StrippingRuleItem(pattern = "_2g", isEnabled = true),
-            StrippingRuleItem(pattern = "_EXT", isEnabled = true)
+    fun getDefaultStrippingRules(): List<StrippingRuleItem> = defaultStrippingRules
+
+    // Load all preferences off the Main Thread to keep cold start fast.
+    suspend fun loadAll(context: Context): AppPreferencesSnapshot = withContext(Dispatchers.IO) {
+        val prefs = getPrefs(context)
+        AppPreferencesSnapshot(
+            forceLowercaseEnabled = prefs.getBoolean(KEY_FORCE_LOWERCASE, true),
+            hexPairs = parseHexPairsJson(prefs.getString(KEY_HEX_PAIRS, null)),
+            prefixes = loadPrefixesFromPrefs(prefs),
+            strippingRules = parseStrippingRulesJson(prefs.getString(KEY_STRIPPING_RULES, null))
         )
     }
 
     // Force Lowercase Flag
     fun isForceLowercaseEnabled(context: Context): Boolean {
-        return getPrefs(context).getBoolean("force_lowercase_enabled", true)
+        return getPrefs(context).getBoolean(KEY_FORCE_LOWERCASE, true)
     }
 
     fun saveForceLowercaseEnabled(context: Context, enabled: Boolean) {
-        getPrefs(context).edit().putBoolean("force_lowercase_enabled", enabled).apply()
+        getPrefs(context).edit().putBoolean(KEY_FORCE_LOWERCASE, enabled).apply()
     }
 
     // Hex Pairs Persistence
     fun getHexPairsList(context: Context): List<HexPairItem> {
-        val jsonString = getPrefs(context).getString("hex_pairs_json_v2", null) ?: return getDefaultHexPairsList()
+        return parseHexPairsJson(getPrefs(context).getString(KEY_HEX_PAIRS, null))
+    }
+
+    private fun parseHexPairsJson(jsonString: String?): List<HexPairItem> {
+        if (jsonString == null) return defaultHexPairs
         return try {
             val array = JSONArray(jsonString)
-            val list = mutableListOf<HexPairItem>()
+            val list = ArrayList<HexPairItem>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val kStr = obj.getString("keyChar")
@@ -131,15 +181,15 @@ object AppPreferencesRepository {
                     )
                 }
             }
-            if (list.isEmpty()) getDefaultHexPairsList() else list
+            if (list.isEmpty()) defaultHexPairs else list
         } catch (_: Exception) {
-            getDefaultHexPairsList()
+            defaultHexPairs
         }
     }
 
     fun saveHexPairsList(context: Context, list: List<HexPairItem>) {
         val array = JSONArray()
-        list.forEach { item ->
+        for (item in list) {
             val obj = JSONObject()
             obj.put("id", item.id)
             obj.put("keyChar", item.keyChar.toString())
@@ -147,62 +197,56 @@ object AppPreferencesRepository {
             obj.put("isEnabled", item.isEnabled)
             array.put(obj)
         }
-        getPrefs(context).edit().putString("hex_pairs_json_v2", array.toString()).apply()
+        getPrefs(context).edit().putString(KEY_HEX_PAIRS, array.toString()).apply()
     }
 
-    // Derive active Map from Pairs List
+    // Derive active Map from Pairs List without intermediate filtered list allocation
     fun getHexMapFromPairs(pairs: List<HexPairItem>): Map<Char, Char> {
-        val map = mutableMapOf<Char, Char>()
-        pairs.filter { it.isEnabled }.forEach { pair ->
-            map[pair.keyChar.lowercaseChar()] = pair.valChar.lowercaseChar()
-            map[pair.valChar.lowercaseChar()] = pair.keyChar.lowercaseChar()
+        val map = HashMap<Char, Char>(pairs.size * 2)
+        for (pair in pairs) {
+            if (!pair.isEnabled) continue
+            val k = pair.keyChar.lowercaseChar()
+            val v = pair.valChar.lowercaseChar()
+            map[k] = v
+            map[v] = k
         }
         return map
     }
 
     // Legacy Hex Map backward compatibility
     fun getHexMap(context: Context): Map<Char, Char> {
-        val pairs = getHexPairsList(context)
-        return getHexMapFromPairs(pairs)
+        return getHexMapFromPairs(getHexPairsList(context))
     }
 
     // Prefixes Persistence
     fun getPrefixes(context: Context): List<PrefixPairItem> {
-        val jsonString = getPrefs(context).getString("prefix_pairs_json_v2", null)
-        if (jsonString == null) {
-            val legacyJson = getPrefs(context).getString("prefixes_json", null)
-            if (legacyJson != null) {
-                try {
-                    val array = JSONArray(legacyJson)
-                    val list = mutableListOf<PrefixPairItem>()
-                    for (i in 0 until array.length()) {
-                        val obj = array.getJSONObject(i)
-                        val inP = obj.optString("inputPrefix", obj.optString("prefix", ""))
-                        val outP = obj.optString("outputPrefix", getDefaultOutputForInput(inP))
-                        if (inP.isNotEmpty()) {
-                            list.add(
-                                PrefixPairItem(
-                                    id = obj.optString("id", UUID.randomUUID().toString()),
-                                    inputPrefix = inP,
-                                    outputPrefix = outP,
-                                    isEnabled = obj.optBoolean("isEnabled", true)
-                                )
-                            )
-                        }
-                    }
-                    if (list.isNotEmpty()) return list
-                } catch (_: Exception) {}
-            }
-            return getDefaultPrefixPairs()
-        }
+        return loadPrefixesFromPrefs(getPrefs(context))
+    }
 
+    private fun loadPrefixesFromPrefs(prefs: SharedPreferences): List<PrefixPairItem> {
+        val jsonString = prefs.getString(KEY_PREFIX_PAIRS, null)
+        if (jsonString != null) {
+            return parsePrefixPairsJson(jsonString, useLegacyOutputFallback = false)
+        }
+        val legacyJson = prefs.getString(KEY_LEGACY_PREFIXES, null)
+        if (legacyJson != null) {
+            return parsePrefixPairsJson(legacyJson, useLegacyOutputFallback = true)
+        }
+        return defaultPrefixPairs
+    }
+
+    private fun parsePrefixPairsJson(
+        jsonString: String,
+        useLegacyOutputFallback: Boolean
+    ): List<PrefixPairItem> {
         return try {
             val array = JSONArray(jsonString)
-            val list = mutableListOf<PrefixPairItem>()
+            val list = ArrayList<PrefixPairItem>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 val inP = obj.optString("inputPrefix", obj.optString("prefix", ""))
-                val outP = obj.optString("outputPrefix", "")
+                val fallbackOut = if (useLegacyOutputFallback) getDefaultOutputForInput(inP) else ""
+                val outP = obj.optString("outputPrefix", fallbackOut)
                 if (inP.isNotEmpty()) {
                     list.add(
                         PrefixPairItem(
@@ -214,9 +258,9 @@ object AppPreferencesRepository {
                     )
                 }
             }
-            if (list.isEmpty()) getDefaultPrefixPairs() else list
+            if (list.isEmpty()) defaultPrefixPairs else list
         } catch (_: Exception) {
-            getDefaultPrefixPairs()
+            defaultPrefixPairs
         }
     }
 
@@ -231,7 +275,7 @@ object AppPreferencesRepository {
 
     fun savePrefixes(context: Context, list: List<PrefixPairItem>) {
         val array = JSONArray()
-        list.forEach { item ->
+        for (item in list) {
             val obj = JSONObject()
             obj.put("id", item.id)
             obj.put("inputPrefix", item.inputPrefix)
@@ -239,15 +283,19 @@ object AppPreferencesRepository {
             obj.put("isEnabled", item.isEnabled)
             array.put(obj)
         }
-        getPrefs(context).edit().putString("prefix_pairs_json_v2", array.toString()).apply()
+        getPrefs(context).edit().putString(KEY_PREFIX_PAIRS, array.toString()).apply()
     }
 
     // Stripping Rules Persistence
     fun getStrippingRules(context: Context): List<StrippingRuleItem> {
-        val jsonString = getPrefs(context).getString("stripping_rules_json", null) ?: return getDefaultStrippingRules()
+        return parseStrippingRulesJson(getPrefs(context).getString(KEY_STRIPPING_RULES, null))
+    }
+
+    private fun parseStrippingRulesJson(jsonString: String?): List<StrippingRuleItem> {
+        if (jsonString == null) return defaultStrippingRules
         return try {
             val array = JSONArray(jsonString)
-            val list = mutableListOf<StrippingRuleItem>()
+            val list = ArrayList<StrippingRuleItem>(array.length())
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
                 list.add(
@@ -258,22 +306,22 @@ object AppPreferencesRepository {
                     )
                 )
             }
-            if (list.isEmpty()) getDefaultStrippingRules() else list
+            if (list.isEmpty()) defaultStrippingRules else list
         } catch (_: Exception) {
-            getDefaultStrippingRules()
+            defaultStrippingRules
         }
     }
 
     fun saveStrippingRules(context: Context, list: List<StrippingRuleItem>) {
         val array = JSONArray()
-        list.forEach { item ->
+        for (item in list) {
             val obj = JSONObject()
             obj.put("id", item.id)
             obj.put("pattern", item.pattern)
             obj.put("isEnabled", item.isEnabled)
             array.put(obj)
         }
-        getPrefs(context).edit().putString("stripping_rules_json", array.toString()).apply()
+        getPrefs(context).edit().putString(KEY_STRIPPING_RULES, array.toString()).apply()
     }
 }
 
