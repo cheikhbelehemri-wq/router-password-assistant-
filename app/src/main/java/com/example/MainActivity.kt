@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -226,18 +227,6 @@ fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
         }
     }
 
-    if (list.isEmpty()) {
-        list.addAll(
-            listOf(
-                DiscoveredWifi("Connected_Network", 4, isConnected = true),
-                DiscoveredWifi("fh_5c2570", 4),
-                DiscoveredWifi("WLAN_9b860f", 3),
-                DiscoveredWifi("wifi_a340bc", 4),
-                DiscoveredWifi("fh_66e771_5g", 4)
-            )
-        )
-    }
-
     return list
 }
 
@@ -265,14 +254,24 @@ fun applyHexComplement(
 }
 
 // Sanitize raw SSID using active stripping rules (#, _5g, etc.)
+private const val MAX_SSID_LENGTH = 32
+private const val MAX_STRIPPING_PATTERN_LENGTH = 16
+
 fun sanitizeSSID(
     rawSsid: String,
     strippingRules: List<StrippingRuleItem>
 ): String {
-    var result = rawSsid
-    strippingRules.filter { it.isEnabled && it.pattern.isNotEmpty() }.forEach { rule ->
-        result = result.replace(rule.pattern, "", ignoreCase = true)
-    }
+    val trimmed = rawSsid.trim().take(MAX_SSID_LENGTH)
+    var result = trimmed
+    strippingRules
+        .filter { it.isEnabled && it.pattern.isNotBlank() && it.pattern.length <= MAX_STRIPPING_PATTERN_LENGTH }
+        .forEach { rule ->
+            val candidate = result.replace(rule.pattern, "", ignoreCase = true).trim()
+            // Never let a stripping rule empty the whole SSID.
+            if (candidate.isNotBlank()) {
+                result = candidate
+            }
+        }
     return result
 }
 
@@ -334,7 +333,9 @@ fun parseSSID(
     val fhRegex6 = Regex(".*_?fh_([0-9a-fA-F]{6})$", RegexOption.IGNORE_CASE)
     val wlanRegex = Regex(".*wlan_?([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
     val delimiterHex = Regex(".*[_-]([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
-    val pureHexSuffix = Regex(".*([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
+    // Reluctant prefix plus a hex boundary: the hex run must start at a non-hex character
+    // and gives its first 6 characters, so MyNet1a2b3c4d5e6f yields 1a2b3c, not 4d5e6f.
+    val pureHexSuffix = Regex(".*?(?<![0-9a-fA-F])([0-9a-fA-F]{6})[0-9a-fA-F]*$", RegexOption.IGNORE_CASE)
 
     val match = fhRegex6.find(cleanSsid)
         ?: wlanRegex.find(cleanSsid)
@@ -418,10 +419,10 @@ fun tryWifiNetworkSuggestionFallback(
                 if (status == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) {
                     onStatusUpdate("Wi-Fi suggestion registered for '$ssid'. System will auto-connect.")
                 } else {
-                    onStatusUpdate("Wi-Fi panel opened. Password copied!")
+                    onStatusUpdate("Wi-Fi panel opened.")
                 }
             } catch (e: Exception) {
-                onStatusUpdate("Wi-Fi panel opened. Password copied!")
+                onStatusUpdate("Wi-Fi panel opened.")
             }
         } else {
             onStatusUpdate("Wi-Fi Manager unavailable")
@@ -540,15 +541,7 @@ fun connectToWifiNetwork(
     onRequestPermissions: (() -> Unit)? = null,
     onStatusUpdate: (String) -> Unit
 ) {
-    // 1. User Feedback & Clipboard Backup: Copy password to Clipboard & display Toast
-    copyToClipboard(context, password) {}
-    Toast.makeText(
-        context,
-        "Password copied to clipboard! Paste it in the Wi-Fi window.",
-        Toast.LENGTH_LONG
-    ).show()
-
-    // 2. Enforce Runtime Permissions (ACCESS_FINE_LOCATION & CHANGE_WIFI_STATE)
+    // 1. Enforce Runtime Permissions (ACCESS_FINE_LOCATION & CHANGE_WIFI_STATE)
     if (!hasConnectPermissions(context)) {
         if (onRequestPermissions != null) {
             onRequestPermissions()
@@ -559,7 +552,7 @@ fun connectToWifiNetwork(
                 Toast.LENGTH_LONG
             ).show()
         }
-        onStatusUpdate("Missing permissions. Password copied!")
+        onStatusUpdate("Missing permissions. Wi-Fi panel opened.")
         launchWifiPanel(context)
         return
     }
@@ -577,7 +570,7 @@ fun connectToWifiNetwork(
             }
             context.startActivity(intent)
         } catch (_: Exception) {}
-        onStatusUpdate("Location Services (GPS) off. Password copied!")
+        onStatusUpdate("Location Services (GPS) off. Wi-Fi panel opened.")
         launchWifiPanel(context)
         return
     }
@@ -614,25 +607,34 @@ fun connectToWifiNetwork(
                     .build()
 
                 val callback = object : ConnectivityManager.NetworkCallback() {
+                    private fun release() {
+                        try {
+                            connectivityManager.unregisterNetworkCallback(this)
+                        } catch (_: Exception) {}
+                    }
+
                     override fun onAvailable(network: android.net.Network) {
                         try {
                             connectivityManager.bindProcessToNetwork(network)
                         } catch (_: Exception) {}
                         onStatusUpdate("Connected successfully to $ssid")
+                        release()
                     }
 
                     override fun onUnavailable() {
-                        onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
+                        onStatusUpdate("Opening Wi-Fi Panel...")
+                        release()
                     }
 
                     override fun onLost(network: android.net.Network) {
                         onStatusUpdate("Disconnected from $ssid")
+                        release()
                     }
                 }
 
                 connectivityManager.requestNetwork(request, callback, 15000)
             } catch (e: Exception) {
-                onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
+                onStatusUpdate("Opening Wi-Fi Panel...")
             }
         }
 
@@ -668,7 +670,7 @@ fun connectToWifiNetwork(
                     wifiManager.reconnect()
                     onStatusUpdate("Connected successfully to $ssid")
                 } else {
-                    onStatusUpdate("Opening Wi-Fi Settings... Password copied!")
+                    onStatusUpdate("Opening Wi-Fi Settings...")
                     launchWifiPanel(context)
                 }
             } catch (e: Exception) {
@@ -951,9 +953,9 @@ fun ConvertScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var selectedMode by remember { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex
-    var ssidInput by remember { mutableStateOf("Connected_Network") }
-    var manualHexInput by remember { mutableStateOf("") }
+    var selectedMode by rememberSaveable { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex, 2 = Router MAC
+    var ssidInput by rememberSaveable { mutableStateOf("") }
+    var manualHexInput by rememberSaveable { mutableStateOf("") }
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var wifiStatusText by remember { mutableStateOf<String?>(null) }
@@ -980,8 +982,8 @@ fun ConvertScreen(
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val granted = permissions.values.any { it } || hasWifiPermissions(context)
+    ) { _ ->
+        val granted = hasWifiPermissions(context)
         permissionsGranted = granted
         if (granted) {
             val realNetworks = scanRealWifiNetworks(context)
@@ -1060,6 +1062,29 @@ fun ConvertScreen(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.2.sp,
                             color = if (selectedMode == 1) Color.White else MutedTextGray
+                        )
+                    )
+                }
+
+                // Router MAC Tab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (selectedMode == 2) SoftIndigoAccent else Color.Transparent)
+                        .clickable {
+                            selectedMode = 2
+                            triggerVibration(context)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Router MAC",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.2.sp,
+                            color = if (selectedMode == 2) Color.White else MutedTextGray
                         )
                     )
                 }
@@ -1423,12 +1448,7 @@ fun ConvertScreen(
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .clickable {
                                                     ssidInput = item.ssid
-                                                    if (res.isValid) {
-                                                        copyToClipboard(context, res.suggestedPassword) {
-                                                            toastMessage = "Copied complement for ${item.ssid}"
-                                                            triggerVibration(context)
-                                                        }
-                                                    }
+                                                    triggerVibration(context)
                                                 },
                                             shape = RoundedCornerShape(14.dp),
                                             color = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
@@ -1521,7 +1541,7 @@ fun ConvertScreen(
                         }
                     }
                 }
-            } else {
+            } else if (mode == 1) {
                 // ==========================================
                 // MANUAL HEX MODE
                 // ==========================================
@@ -1607,6 +1627,15 @@ fun ConvertScreen(
                         }
                     }
                 }
+            } else {
+                // ==========================================
+                // ROUTER MAC MODE (HG6145F1 ADMIN PASSWORD)
+                // ==========================================
+                MacAdminPasswordCard(
+                    isDarkTheme = isDarkTheme,
+                    onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                    onToast = { toastMessage = it }
+                )
             }
         }
 
