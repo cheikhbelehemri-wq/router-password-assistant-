@@ -951,7 +951,7 @@ fun ConvertScreen(
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    var selectedMode by remember { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex
+    var selectedMode by remember { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex, 2 = Router MAC
     var ssidInput by remember { mutableStateOf("Connected_Network") }
     var manualHexInput by remember { mutableStateOf("") }
 
@@ -1060,6 +1060,29 @@ fun ConvertScreen(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 0.2.sp,
                             color = if (selectedMode == 1) Color.White else MutedTextGray
+                        )
+                    )
+                }
+
+                // Router MAC Tab
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (selectedMode == 2) SoftIndigoAccent else Color.Transparent)
+                        .clickable {
+                            selectedMode = 2
+                            triggerVibration(context)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Router MAC",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.2.sp,
+                            color = if (selectedMode == 2) Color.White else MutedTextGray
                         )
                     )
                 }
@@ -1521,7 +1544,7 @@ fun ConvertScreen(
                         }
                     }
                 }
-            } else {
+            } else if (mode == 1) {
                 // ==========================================
                 // MANUAL HEX MODE
                 // ==========================================
@@ -1607,6 +1630,15 @@ fun ConvertScreen(
                         }
                     }
                 }
+            } else {
+                // ==========================================
+                // ROUTER MAC MODE (HG6145F1 ADMIN PASSWORD)
+                // ==========================================
+                MacAdminPasswordCard(
+                    isDarkTheme = isDarkTheme,
+                    onRequestPermissions = { permissionLauncher.launch(requiredPermissions) },
+                    onToast = { toastMessage = it }
+                )
             }
         }
 
