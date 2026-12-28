@@ -1,0 +1,508 @@
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+deleted file mode 100644
+index f7abcc6..0000000
+--- a/.github/workflows/android.yml
++++ /dev/null
+@@ -1,32 +0,0 @@
+-name: Android CI
+-
+-on:
+-  push:
+-    branches: [ "main", "master" ]
+-  pull_request:
+-    branches: [ "main", "master" ]
+-
+-jobs:
+-  build:
+-    runs-on: ubuntu-latest
+-
+-    steps:
+-    - uses: actions/checkout@v4
+-
+-    - name: Set up JDK 17
+-      uses: actions/setup-java@v4
+-      with:
+-        java-version: '17'
+-        distribution: 'temurin'
+-
+-    - name: Setup Gradle
+-      uses: gradle/actions/setup-gradle@v3
+-
+-    - name: Build APK
+-      run: gradle assembleDebug --stacktrace
+-
+-    - name: Upload APK
+-      uses: actions/upload-artifact@v4
+-      with:
+-        name: app-debug
+-        path: app/build/outputs/apk/debug/app-debug.apk
+diff --git a/.github/workflows/build-apk.yml b/.github/workflows/build-apk.yml
+deleted file mode 100644
+index 6f9abd1..0000000
+--- a/.github/workflows/build-apk.yml
++++ /dev/null
+@@ -1,30 +0,0 @@
+-name: Build Android APK
+-on:
+-  push:
+-    branches: [ "main", "master" ]
+-  workflow_dispatch:
+-
+-jobs:
+-  build:
+-    runs-on: ubuntu-latest
+-    steps:
+-      - name: Checkout repository
+-        uses: actions/checkout@v4
+-
+-      - name: Set up JDK 17
+-        uses: actions/setup-java@v4
+-        with:
+-          java-version: '17'
+-          distribution: 'temurin'
+-
+-      - name: Setup Gradle
+-        uses: gradle/actions/setup-gradle@v3
+-
+-      - name: Build with Gradle
+-        run: gradle assembleDebug --stacktrace
+-
+-      - name: Upload APK Artifact
+-        uses: actions/upload-artifact@v4
+-        with:
+-          name: app-debug
+-          path: app/build/outputs/apk/debug/app-debug.apk
+diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
+index 78b88bf..95d887e 100644
+--- a/.github/workflows/build.yml
++++ b/.github/workflows/build.yml
+@@ -1,9 +1,13 @@
+ name: Build Android APK
++
+ on:
+   push:
+-    branches: [ "main", "master" ]
++    branches: [ "main" ]
+   workflow_dispatch:
+ 
++permissions:
++  contents: write
++
+ jobs:
+   build:
+     runs-on: ubuntu-latest
+@@ -17,8 +21,11 @@ jobs:
+           java-version: '17'
+           distribution: 'temurin'
+ 
++      - name: Set up Android SDK
++        uses: android-actions/setup-android@v3
++
+       - name: Setup Gradle
+-        uses: gradle/actions/setup-gradle@v3
++        uses: gradle/actions/setup-gradle@v4
+ 
+       - name: Create debug keystore in all required paths
+         run: |
+@@ -32,19 +39,30 @@ jobs:
+             -keysize 2048 \
+             -validity 10000 \
+             -dname "CN=Android Debug,O=Android,C=US"
+-          # ensure keystore is available in app/ if signingConfig references it there
+-          mkdir -p app
+-          cp debug.keystore app/debug.keystore || true
++          cp debug.keystore app/debug.keystore
+           ls -la debug.keystore app/debug.keystore
+ 
+       - name: Ensure Gradle wrapper is executable
+         run: chmod +x ./gradlew
+ 
+-      - name: Build with Gradle
++      - name: Build debug APK
+         run: ./gradlew assembleDebug --stacktrace
+ 
+-      - name: Upload APK Artifact
++      - name: Run unit tests
++        run: ./gradlew testDebugUnitTest --stacktrace
++
++      - name: Upload APK artifact
+         uses: actions/upload-artifact@v4
+         with:
+           name: app-debug
+           path: app/build/outputs/apk/debug/app-debug.apk
++
++      - name: Publish APK to a GitHub release
++        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
++        env:
++          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++        run: |
++          gh release create "build-${{ github.run_number }}" \
++            app/build/outputs/apk/debug/app-debug.apk \
++            --title "Debug build ${{ github.run_number }}" \
++            --notes "Debug APK built from commit ${{ github.sha }}."
+diff --git a/app/src/main/java/com/example/MainActivity.kt b/app/src/main/java/com/example/MainActivity.kt
+index 9768cd8..f9307cd 100644
+--- a/app/src/main/java/com/example/MainActivity.kt
++++ b/app/src/main/java/com/example/MainActivity.kt
+@@ -41,6 +41,7 @@ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.filled.*
+ import androidx.compose.material3.*
+ import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
+@@ -226,18 +227,6 @@ fun scanRealWifiNetworks(context: Context): List<DiscoveredWifi> {
+         }
+     }
+ 
+-    if (list.isEmpty()) {
+-        list.addAll(
+-            listOf(
+-                DiscoveredWifi("Connected_Network", 4, isConnected = true),
+-                DiscoveredWifi("fh_5c2570", 4),
+-                DiscoveredWifi("WLAN_9b860f", 3),
+-                DiscoveredWifi("wifi_a340bc", 4),
+-                DiscoveredWifi("fh_66e771_5g", 4)
+-            )
+-        )
+-    }
+-
+     return list
+ }
+ 
+@@ -265,14 +254,24 @@ fun applyHexComplement(
+ }
+ 
+ // Sanitize raw SSID using active stripping rules (#, _5g, etc.)
++private const val MAX_SSID_LENGTH = 32
++private const val MAX_STRIPPING_PATTERN_LENGTH = 16
++
+ fun sanitizeSSID(
+     rawSsid: String,
+     strippingRules: List<StrippingRuleItem>
+ ): String {
+-    var result = rawSsid
+-    strippingRules.filter { it.isEnabled && it.pattern.isNotEmpty() }.forEach { rule ->
+-        result = result.replace(rule.pattern, "", ignoreCase = true)
+-    }
++    val trimmed = rawSsid.trim().take(MAX_SSID_LENGTH)
++    var result = trimmed
++    strippingRules
++        .filter { it.isEnabled && it.pattern.isNotBlank() && it.pattern.length <= MAX_STRIPPING_PATTERN_LENGTH }
++        .forEach { rule ->
++            val candidate = result.replace(rule.pattern, "", ignoreCase = true).trim()
++            // Never let a stripping rule empty the whole SSID.
++            if (candidate.isNotBlank()) {
++                result = candidate
++            }
++        }
+     return result
+ }
+ 
+@@ -334,7 +333,9 @@ fun parseSSID(
+     val fhRegex6 = Regex(".*_?fh_([0-9a-fA-F]{6})$", RegexOption.IGNORE_CASE)
+     val wlanRegex = Regex(".*wlan_?([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
+     val delimiterHex = Regex(".*[_-]([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
+-    val pureHexSuffix = Regex(".*([0-9a-fA-F]{6}|[0-9a-fA-F]{12})$", RegexOption.IGNORE_CASE)
++    // Reluctant prefix plus a hex boundary: the hex run must start at a non-hex character
++    // and gives its first 6 characters, so MyNet1a2b3c4d5e6f yields 1a2b3c, not 4d5e6f.
++    val pureHexSuffix = Regex(".*?(?<![0-9a-fA-F])([0-9a-fA-F]{6})[0-9a-fA-F]*$", RegexOption.IGNORE_CASE)
+ 
+     val match = fhRegex6.find(cleanSsid)
+         ?: wlanRegex.find(cleanSsid)
+@@ -418,10 +419,10 @@ fun tryWifiNetworkSuggestionFallback(
+                 if (status == WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS) {
+                     onStatusUpdate("Wi-Fi suggestion registered for '$ssid'. System will auto-connect.")
+                 } else {
+-                    onStatusUpdate("Wi-Fi panel opened. Password copied!")
++                    onStatusUpdate("Wi-Fi panel opened.")
+                 }
+             } catch (e: Exception) {
+-                onStatusUpdate("Wi-Fi panel opened. Password copied!")
++                onStatusUpdate("Wi-Fi panel opened.")
+             }
+         } else {
+             onStatusUpdate("Wi-Fi Manager unavailable")
+@@ -540,15 +541,7 @@ fun connectToWifiNetwork(
+     onRequestPermissions: (() -> Unit)? = null,
+     onStatusUpdate: (String) -> Unit
+ ) {
+-    // 1. User Feedback & Clipboard Backup: Copy password to Clipboard & display Toast
+-    copyToClipboard(context, password) {}
+-    Toast.makeText(
+-        context,
+-        "Password copied to clipboard! Paste it in the Wi-Fi window.",
+-        Toast.LENGTH_LONG
+-    ).show()
+-
+-    // 2. Enforce Runtime Permissions (ACCESS_FINE_LOCATION & CHANGE_WIFI_STATE)
++    // 1. Enforce Runtime Permissions (ACCESS_FINE_LOCATION & CHANGE_WIFI_STATE)
+     if (!hasConnectPermissions(context)) {
+         if (onRequestPermissions != null) {
+             onRequestPermissions()
+@@ -559,7 +552,7 @@ fun connectToWifiNetwork(
+                 Toast.LENGTH_LONG
+             ).show()
+         }
+-        onStatusUpdate("Missing permissions. Password copied!")
++        onStatusUpdate("Missing permissions. Wi-Fi panel opened.")
+         launchWifiPanel(context)
+         return
+     }
+@@ -577,7 +570,7 @@ fun connectToWifiNetwork(
+             }
+             context.startActivity(intent)
+         } catch (_: Exception) {}
+-        onStatusUpdate("Location Services (GPS) off. Password copied!")
++        onStatusUpdate("Location Services (GPS) off. Wi-Fi panel opened.")
+         launchWifiPanel(context)
+         return
+     }
+@@ -614,25 +607,34 @@ fun connectToWifiNetwork(
+                     .build()
+ 
+                 val callback = object : ConnectivityManager.NetworkCallback() {
++                    private fun release() {
++                        try {
++                            connectivityManager.unregisterNetworkCallback(this)
++                        } catch (_: Exception) {}
++                    }
++
+                     override fun onAvailable(network: android.net.Network) {
+                         try {
+                             connectivityManager.bindProcessToNetwork(network)
+                         } catch (_: Exception) {}
+                         onStatusUpdate("Connected successfully to $ssid")
++                        release()
+                     }
+ 
+                     override fun onUnavailable() {
+-                        onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
++                        onStatusUpdate("Opening Wi-Fi Panel...")
++                        release()
+                     }
+ 
+                     override fun onLost(network: android.net.Network) {
+                         onStatusUpdate("Disconnected from $ssid")
++                        release()
+                     }
+                 }
+ 
+                 connectivityManager.requestNetwork(request, callback, 15000)
+             } catch (e: Exception) {
+-                onStatusUpdate("Opening Wi-Fi Panel... Password copied!")
++                onStatusUpdate("Opening Wi-Fi Panel...")
+             }
+         }
+ 
+@@ -668,7 +670,7 @@ fun connectToWifiNetwork(
+                     wifiManager.reconnect()
+                     onStatusUpdate("Connected successfully to $ssid")
+                 } else {
+-                    onStatusUpdate("Opening Wi-Fi Settings... Password copied!")
++                    onStatusUpdate("Opening Wi-Fi Settings...")
+                     launchWifiPanel(context)
+                 }
+             } catch (e: Exception) {
+@@ -951,9 +953,9 @@ fun ConvertScreen(
+     val context = LocalContext.current
+     val keyboardController = LocalSoftwareKeyboardController.current
+ 
+-    var selectedMode by remember { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex, 2 = Router MAC
+-    var ssidInput by remember { mutableStateOf("Connected_Network") }
+-    var manualHexInput by remember { mutableStateOf("") }
++    var selectedMode by rememberSaveable { mutableStateOf(0) } // 0 = Auto SSID, 1 = Manual Hex, 2 = Router MAC
++    var ssidInput by rememberSaveable { mutableStateOf("") }
++    var manualHexInput by rememberSaveable { mutableStateOf("") }
+ 
+     var toastMessage by remember { mutableStateOf<String?>(null) }
+     var wifiStatusText by remember { mutableStateOf<String?>(null) }
+@@ -980,8 +982,8 @@ fun ConvertScreen(
+ 
+     val permissionLauncher = rememberLauncherForActivityResult(
+         contract = ActivityResultContracts.RequestMultiplePermissions()
+-    ) { permissions ->
+-        val granted = permissions.values.any { it } || hasWifiPermissions(context)
++    ) { _ ->
++        val granted = hasWifiPermissions(context)
+         permissionsGranted = granted
+         if (granted) {
+             val realNetworks = scanRealWifiNetworks(context)
+@@ -1446,12 +1448,7 @@ fun ConvertScreen(
+                                                 .clip(RoundedCornerShape(14.dp))
+                                                 .clickable {
+                                                     ssidInput = item.ssid
+-                                                    if (res.isValid) {
+-                                                        copyToClipboard(context, res.suggestedPassword) {
+-                                                            toastMessage = "Copied complement for ${item.ssid}"
+-                                                            triggerVibration(context)
+-                                                        }
+-                                                    }
++                                                    triggerVibration(context)
+                                                 },
+                                             shape = RoundedCornerShape(14.dp),
+                                             color = if (isDarkTheme) DarkInputBg else Color(0xFFF1F5F9),
+diff --git a/app/src/main/java/com/example/RouterMacCard.kt b/app/src/main/java/com/example/RouterMacCard.kt
+index dc8a37f..bb754c9 100644
+--- a/app/src/main/java/com/example/RouterMacCard.kt
++++ b/app/src/main/java/com/example/RouterMacCard.kt
+@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.graphics.Color
+@@ -67,7 +68,7 @@ fun MacAdminPasswordCard(
+     val scope = rememberCoroutineScope()
+     val keyboardController = LocalSoftwareKeyboardController.current
+ 
+-    var macInput by remember { mutableStateOf("") }
++    var macInput by rememberSaveable { mutableStateOf("") }
+     var adminPassword by remember { mutableStateOf<String?>(null) }
+     var statusText by remember { mutableStateOf<String?>(null) }
+     var isFetching by remember { mutableStateOf(false) }
+diff --git a/app/src/test/java/com/example/ExampleRobolectricTest.kt b/app/src/test/java/com/example/ExampleRobolectricTest.kt
+deleted file mode 100644
+index 1f0e609..0000000
+--- a/app/src/test/java/com/example/ExampleRobolectricTest.kt
++++ /dev/null
+@@ -1,21 +0,0 @@
+-package com.example
+-
+-import android.content.Context
+-import androidx.test.core.app.ApplicationProvider
+-import org.junit.Assert.assertEquals
+-import org.junit.Test
+-import org.junit.runner.RunWith
+-import org.robolectric.RobolectricTestRunner
+-import org.robolectric.annotation.Config
+-
+-@RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [36])
+-class ExampleRobolectricTest {
+-
+-  @Test
+-  fun `read string from context`() {
+-    val context = ApplicationProvider.getApplicationContext<Context>()
+-    val appName = context.getString(R.string.app_name)
+-    assertEquals("My Application", appName)
+-  }
+-}
+diff --git a/app/src/test/java/com/example/ExampleUnitTest.kt b/app/src/test/java/com/example/ExampleUnitTest.kt
+deleted file mode 100644
+index e8edd2c..0000000
+--- a/app/src/test/java/com/example/ExampleUnitTest.kt
++++ /dev/null
+@@ -1,16 +0,0 @@
+-package com.example
+-
+-import org.junit.Assert.*
+-import org.junit.Test
+-
+-/**
+- * Example local unit test, which will execute on the development machine (host).
+- *
+- * See [testing documentation](http://d.android.com/tools/testing).
+- */
+-class ExampleUnitTest {
+-  @Test
+-  fun addition_isCorrect() {
+-    assertEquals(4, 2 + 2)
+-  }
+-}
+diff --git a/app/src/test/java/com/example/GreetingScreenshotTest.kt b/app/src/test/java/com/example/GreetingScreenshotTest.kt
+deleted file mode 100644
+index d3d69af..0000000
+--- a/app/src/test/java/com/example/GreetingScreenshotTest.kt
++++ /dev/null
+@@ -1,28 +0,0 @@
+-package com.example
+-
+-import androidx.compose.ui.test.junit4.createComposeRule
+-import androidx.compose.ui.test.onRoot
+-import com.example.ui.theme.MyApplicationTheme
+-import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
+-import com.github.takahirom.roborazzi.captureRoboImage
+-import org.junit.Rule
+-import org.junit.Test
+-import org.junit.runner.RunWith
+-import org.robolectric.RobolectricTestRunner
+-import org.robolectric.annotation.Config
+-import org.robolectric.annotation.GraphicsMode
+-
+-@RunWith(RobolectricTestRunner::class)
+-@GraphicsMode(GraphicsMode.Mode.NATIVE)
+-@Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
+-class GreetingScreenshotTest {
+-
+-  @get:Rule val composeTestRule = createComposeRule()
+-
+-  @Test
+-  fun greeting_screenshot() {
+-    composeTestRule.setContent { MyApplicationTheme { Greeting("Robolectric") } }
+-
+-    composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/greeting.png")
+-  }
+-}
+diff --git a/app/src/test/java/com/example/RouterPasswordLogicTest.kt b/app/src/test/java/com/example/RouterPasswordLogicTest.kt
+new file mode 100644
+index 0000000..f33683e
+--- /dev/null
++++ b/app/src/test/java/com/example/RouterPasswordLogicTest.kt
+@@ -0,0 +1,40 @@
++package com.example
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++/**
++ * Small logic tests only: the verified HG6145F1 password vectors and how the SSID hex suffix
++ * is taken. No UI or screenshot tests.
++ */
++class RouterPasswordLogicTest {
++
++  private val hexMap: Map<Char, Char> =
++    AppPreferencesRepository.getDefaultHexPairsList()
++      .let { AppPreferencesRepository.getHexMapFromPairs(it) }
++
++  @Test
++  fun adminPassword_matchesVerifiedVectors() {
++    assertEquals("UN6p56YYx95@&&A&", Hg6145f1AdminPassword.generate("AA:BB:CC:DD:EE:FF"))
++    assertEquals("ANd7Y\$%5@Y\$99s5S", Hg6145f1AdminPassword.generate("A4:2A:71:35:C7:3E"))
++    assertEquals("wp&s%6NT2@sNsc%\$", Hg6145f1AdminPassword.generate("D8:32:14:AB:CD:EF"))
++    assertEquals("tcd255cc9Y\$d@\$pS", Hg6145f1AdminPassword.generate("00:1F:A4:11:22:33"))
++    assertNull(Hg6145f1AdminPassword.generate("not a mac"))
++  }
++
++  @Test
++  fun ssidHexSuffix_takesFirstSixHexCharacters() {
++    val twelve = parseSSID("MyNet1a2b3c4d5e6f", emptyList(), hexMap, false, emptyList())
++    assertEquals("1a2b3c", twelve.hexPart)
++
++    val six = parseSSID("MyNet1a2b3c", emptyList(), hexMap, false, emptyList())
++    assertEquals("1a2b3c", six.hexPart)
++  }
++
++  @Test
++  fun ssidSuffix_ignoresBandMarker() {
++    assertEquals("1a2b3c", Hg6145f1AdminPassword.ssidSuffix("fh_1a2b3c_5G"))
++    assertEquals("1a2b3c", Hg6145f1AdminPassword.ssidSuffix("fh_1a2b3c"))
++  }
++}
+diff --git a/gradle/wrapper/gradle-wrapper.properties b/gradle/wrapper/gradle-wrapper.properties
+index 48c0a02..37f78a6 100644
+--- a/gradle/wrapper/gradle-wrapper.properties
++++ b/gradle/wrapper/gradle-wrapper.properties
+@@ -1,5 +1,7 @@
+ distributionBase=GRADLE_USER_HOME
+ distributionPath=wrapper/dists
+-distributionUrl=https\://services.gradle.org/distributions/gradle-8.7-bin.zip
++distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip
++networkTimeout=10000
++validateDistributionUrl=true
+ zipStoreBase=GRADLE_USER_HOME
+ zipStorePath=wrapper/dists
