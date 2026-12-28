@@ -4,7 +4,6 @@ on:
   push:
     paths:
       - tools/fix.patch
-      - .github/workflows/apply-fixes.yml
 
 permissions:
   contents: write
@@ -35,7 +34,6 @@ jobs:
           git apply --verbose tools/fix.patch
           git rm -f app/src/test/screenshots/greeting.png
           rm -f tools/fix.patch
-          rm -f .github/workflows/apply-fixes.yml
           gradle wrapper --gradle-version 9.3.1 --distribution-type bin
           chmod +x gradlew
           ls -l gradle/wrapper/
